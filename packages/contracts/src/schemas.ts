@@ -6,6 +6,10 @@ import {
   TRUCK_TYPES,
   USER_ROLES,
 } from './domain.js';
+import {
+  MAX_REQUEST_LIST_SEARCH_LENGTH,
+  REQUEST_LIST_SORT_COLUMNS,
+} from './request-list.js';
 
 /** Error envelope kept identical to the Laravel API. */
 export const apiErrorSchema = z.object({
@@ -100,7 +104,9 @@ export type ApprovalState = z.infer<typeof approvalStateSchema>;
 export const listQuerySchema = z.object({
   status: z.enum(REQUEST_STATUSES).optional(),
   workflow: z.enum(['OUTBOUND', 'LINEHAUL']).optional(),
-  search: z.string().max(200).optional(),
+  search: z.string().max(MAX_REQUEST_LIST_SEARCH_LENGTH).optional(),
+  sort: z.enum(REQUEST_LIST_SORT_COLUMNS).optional(),
+  direction: z.enum(['asc', 'desc']).optional(),
   date_from: z.string().optional(),
   date_to: z.string().optional(),
   per_page: z.coerce.number().int().min(1).max(100).default(20),

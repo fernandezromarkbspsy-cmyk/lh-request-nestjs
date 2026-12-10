@@ -123,6 +123,14 @@ Rules for every phase:
    a contract test: record real responses as fixtures, assert the new API
    returns the same JSON.
 6. Add role tests: the full matrix from `RequestAuthorizationMatrixTest.php`.
+7. Port the list contract exactly: the status rank order
+   (`CANCELLED` first, `DOCKED` last), `created_at DESC`, `id DESC`, the accepted
+   sort columns, the `asc`/`desc` defaults, and the search over every text
+   column. `packages/contracts/src/request-list.ts` holds the contract and
+   `tools/laravel-parity.mjs` reads it from the Laravel source. The test
+   compares the two and fails when they drift.
+   Check it again after any change to the Laravel list:
+   `node tools/laravel-parity.mjs > packages/contracts/src/fixtures/laravel-request-list.contract.json`.
 
 **Check:** the contract test and the role matrix pass. Compare a live request
 between the two APIs on staging and diff the JSON.

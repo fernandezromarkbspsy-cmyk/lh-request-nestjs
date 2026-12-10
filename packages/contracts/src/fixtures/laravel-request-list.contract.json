@@ -1,0 +1,109 @@
+{
+  "source": {
+    "repository": "backend/app/Features/Requests/RequestRepository.php",
+    "controller": "backend/app/Features/Requests/RequestController.php",
+    "readAt": "2026-12-10"
+  },
+  "sortColumns": [
+    "created_at",
+    "request_timestamp",
+    "cluster",
+    "dock_no",
+    "backlogs",
+    "plate_number",
+    "status"
+  ],
+  "searchColumns": [
+    "id",
+    "workflow",
+    "request_timestamp",
+    "cluster",
+    "region",
+    "dock_no",
+    "backlogs",
+    "backlogs_timestamp",
+    "ob_fte",
+    "truck_size",
+    "truck_type",
+    "plate_number",
+    "provide_time",
+    "linehaul_trip_no",
+    "linehaul_trip_at",
+    "docked_time",
+    "status",
+    "rejection_remarks",
+    "driver_id",
+    "driver_assigned_at",
+    "created_by",
+    "created_at",
+    "updated_at",
+    "approval_status",
+    "approved_by",
+    "approved_at",
+    "approval_source",
+    "rejected_by",
+    "rejected_at",
+    "approval_version",
+    "approval_correlation_id",
+    "rejection_return_role",
+    "cancellation_remarks"
+  ],
+  "statusWeights": {
+    "CANCELLED": 0,
+    "REJECTED": 1,
+    "REROUTED": 2,
+    "ASSIGNED": 3,
+    "PENDING": 4,
+    "REQUESTED": 5,
+    "DOCKING": 6,
+    "DOCKED": 7
+  },
+  "statusWeightFallback": 8,
+  "defaults": {
+    "sort": "status",
+    "direction": {
+      "status": "asc",
+      "other": "desc"
+    },
+    "pageSize": 20,
+    "maxPageSize": 100,
+    "maxSearchLength": 50
+  },
+  "tieBreakers": {
+    "status": [
+      "requests.created_at DESC",
+      "requests.id DESC"
+    ],
+    "other": [
+      "requests.id DESC"
+    ]
+  },
+  "orderSql": {
+    "statusAsc": {
+      "sort": "status",
+      "direction": "asc",
+      "sql": "CASE requests.status WHEN 'CANCELLED' THEN 0 WHEN 'REJECTED' THEN 1 WHEN 'REROUTED' THEN 2 WHEN 'ASSIGNED' THEN 3 WHEN 'PENDING' THEN 4 WHEN 'REQUESTED' THEN 5 WHEN 'DOCKING' THEN 6 WHEN 'DOCKED' THEN 7 ELSE 8 END ASC, requests.created_at DESC, requests.id DESC"
+    },
+    "statusDesc": {
+      "sort": "status",
+      "direction": "desc",
+      "sql": "CASE requests.status WHEN 'CANCELLED' THEN 0 WHEN 'REJECTED' THEN 1 WHEN 'REROUTED' THEN 2 WHEN 'ASSIGNED' THEN 3 WHEN 'PENDING' THEN 4 WHEN 'REQUESTED' THEN 5 WHEN 'DOCKING' THEN 6 WHEN 'DOCKED' THEN 7 ELSE 8 END DESC, requests.created_at DESC, requests.id DESC"
+    },
+    "statusDefault": {
+      "sort": "status",
+      "direction": "asc",
+      "sql": "CASE requests.status WHEN 'CANCELLED' THEN 0 WHEN 'REJECTED' THEN 1 WHEN 'REROUTED' THEN 2 WHEN 'ASSIGNED' THEN 3 WHEN 'PENDING' THEN 4 WHEN 'REQUESTED' THEN 5 WHEN 'DOCKING' THEN 6 WHEN 'DOCKED' THEN 7 ELSE 8 END ASC, requests.created_at DESC, requests.id DESC"
+    },
+    "createdAt": {
+      "sort": "created_at",
+      "direction": "desc",
+      "sql": "requests.created_at desc, requests.id DESC"
+    },
+    "clusterAsc": {
+      "sort": "cluster",
+      "direction": "asc",
+      "sql": "requests.cluster asc, requests.id DESC"
+    }
+  },
+  "searchSql": "(LOWER(CAST(requests.id AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.workflow AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.request_timestamp AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.cluster AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.region AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.dock_no AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.backlogs AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.backlogs_timestamp AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.ob_fte AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.truck_size AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.truck_type AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.plate_number AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.provide_time AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.linehaul_trip_no AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.linehaul_trip_at AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.docked_time AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.status AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.rejection_remarks AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.driver_id AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.driver_assigned_at AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.created_by AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.created_at AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.updated_at AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.approval_status AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.approved_by AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.approved_at AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.approval_source AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.rejected_by AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.rejected_at AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.approval_version AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.approval_correlation_id AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.rejection_return_role AS TEXT)) LIKE $SEARCH OR LOWER(CAST(requests.cancellation_remarks AS TEXT)) LIKE $SEARCH)"
+}

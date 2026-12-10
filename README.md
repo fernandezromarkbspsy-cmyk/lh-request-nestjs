@@ -43,6 +43,7 @@ policy twice: once in PHP (`RequestWorkflowPolicy`) and once in TypeScript
 | Auth | Supabase JWKS verification with `jose`, 30 s profile cache, `X-View-Role` limited to `ops_pic` |
 | Request workflow | create, edit, approve, reject-ops, reject-mm, cancel, assign-truck, mark-docked, reassign-driver, update-linehaul-trip, bulk-approve |
 | Reads | `requests`, `requests/queue`, `requests/status-counts`, `requests/summary`, `requests/:id`, `requests/:id/events` |
+| List contract | Same order as Laravel (status rank, `created_at` DESC, `id` DESC), same sort columns, same 33-column search, tested against a copy of the Laravel contract |
 | Other modules | notifications, clusters, cluster mappings, KPI, intraday dispatch, users, admin views |
 | Idempotency | `Idempotency-Key` interceptor backed by `idempotency_keys` |
 | Outbox | writes `workflow_outbox` rows inside the request transaction |
@@ -59,7 +60,6 @@ These are planned in `REBUILD_PLAN.md` and are not in this seed:
 - Google Sheets sync jobs and the two Supabase Edge Functions (Phase 5)
 - BullMQ workers, cron jobs, retention jobs (Phase 5)
 - SSE realtime stream and Redis caching (Phase 7)
-- Full read-contract parity for list ordering and search columns (Phase 3)
 - Playwright end-to-end tests and the shadow-traffic comparison (Phase 8)
 
 ## Run it locally

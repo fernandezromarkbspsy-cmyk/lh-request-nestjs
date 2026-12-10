@@ -8,6 +8,8 @@ import {
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import {
+  REQUEST_STATUSES,
+  buildListOrderSql,
   evaluateWorkflow,
   nextActionRole,
   type ActionBody,
@@ -19,8 +21,8 @@ import {
 } from '@soc5/contracts';
 import { PrismaService } from '../prisma/prisma.service';
 import type { Actor } from '../common/actor';
-import { defaultBusinessDates, manilaDayEnd, manilaDayStart } from '../common/manila';
 import { OutboxService } from '../outbox/outbox.service';
+import { buildListFilterSql, listPageSize, statusesFor } from './list-sql';
 
 const TWELVE_HOURS_MS = 12 * 3_600_000;
 
@@ -33,21 +35,49 @@ export class RequestsService {
 
   // ---------------------------------------------------------------- reads
 
+  /**
+   * Ordering, search and page size follow `RequestRepository::paginate()`.
+   * PostgreSQL does the ordering, because a status rank is a CASE expression
+   * that Prisma cannot express; the rows are then loaded by the ordered ids.
+   */
   async list(actor: Actor, query: ListQuery) {
-    const where = this.listWhere(actor, query);
-    const perPage = Math.min(query.per_page, 100);
-    const [total, rows] = await this.prisma.$transaction([
-      this.prisma.request.count({ where }),
-      this.prisma.request.findMany({
-        where,
-        orderBy: [{ status: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
-        skip: (query.page - 1) * perPage,
-        take: perPage,
-      }),
+    const perPage = listPageSize(query.per_page);
+    const offset = (query.page - 1) * perPage;
+    const filters = buildListFilterSql({
+      role: actor.effectiveRole,
+      status: query.status,
+      search: query.search,
+      dateFrom: query.date_from,
+      dateTo: query.date_to,
+    });
+    const orderSql = buildListOrderSql(query.sort, query.direction);
+
+    const [idRows, countRows] = await Promise.all([
+      this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
+        `SELECT requests.id FROM requests WHERE ${filters.sql} ORDER BY ${orderSql} ` +
+          `LIMIT $${filters.params.length + 1} OFFSET $${filters.params.length + 2}`,
+        ...filters.params,
+        perPage,
+        offset,
+      ),
+      this.prisma.$queryRawUnsafe<Array<{ count: bigint }>>(
+        `SELECT count(*)::bigint AS count FROM requests WHERE ${filters.sql}`,
+        ...filters.params,
+      ),
     ]);
 
+    const ids = idRows.map((row) => row.id);
+    const rows = ids.length
+      ? await this.prisma.request.findMany({ where: { id: { in: ids } } })
+      : [];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const total = Number(countRows[0]?.count ?? 0);
+
     return {
-      data: rows.map((row) => this.forActor(actor, row)),
+      data: ids.flatMap((id) => {
+        const row = byId.get(id);
+        return row ? [this.forActor(actor, row)] : [];
+      }),
       meta: {
         current_page: query.page,
         per_page: perPage,
@@ -57,18 +87,31 @@ export class RequestsService {
     };
   }
 
+  /** Same filters as the list, so a count can never disagree with the rows. */
   async statusCounts(actor: Actor, query: ListQuery) {
-    const where = this.listWhere(actor, query, { ignoreStatus: true });
-    const grouped = await this.prisma.request.groupBy({
-      by: ['status'],
-      where,
-      _count: { _all: true },
+    const filters = buildListFilterSql({
+      role: actor.effectiveRole,
+      search: query.search,
+      dateFrom: query.date_from,
+      dateTo: query.date_to,
+      ignoreStatus: true,
     });
+    const grouped = await this.prisma.$queryRawUnsafe<Array<{ status: string; total: bigint }>>(
+      `SELECT requests.status::text AS status, count(*)::bigint AS total ` +
+        `FROM requests WHERE ${filters.sql} GROUP BY requests.status`,
+      ...filters.params,
+    );
+    const stored = new Map(grouped.map((row) => [row.status, Number(row.total)]));
     const byStatus: Record<string, number> = {};
-    for (const row of grouped) byStatus[row.status] = row._count._all;
+    for (const status of REQUEST_STATUSES) {
+      byStatus[status] = statusesFor(actor.effectiveRole, status).reduce(
+        (sum, value) => sum + (stored.get(value) ?? 0),
+        0,
+      );
+    }
     return {
       by_status: byStatus,
-      total: Object.values(byStatus).reduce((sum, value) => sum + value, 0),
+      total: grouped.reduce((sum, row) => sum + Number(row.total), 0),
     };
   }
 
@@ -558,37 +601,6 @@ export class RequestsService {
     return tx.request.findUniqueOrThrow({ where: { id } });
   }
 
-  private listWhere(
-    actor: Actor,
-    query: ListQuery,
-    options: { ignoreStatus?: boolean } = {},
-  ): Prisma.RequestWhereInput {
-    const { dateFrom, dateTo } = defaultBusinessDates();
-    const statuses = statusesFor(actor, query.status);
-    return {
-      createdAt: { gte: new Date(Date.now() - TWELVE_HOURS_MS) },
-      requestTimestamp: {
-        gte: manilaDayStart(query.date_from ?? dateFrom),
-        lte: manilaDayEnd(query.date_to ?? dateTo),
-      },
-      ...(!options.ignoreStatus && statuses.length
-        ? { status: { in: statuses as never } }
-        : {}),
-      ...(query.workflow ? { workflow: query.workflow.toLowerCase() } : {}),
-      ...(query.search
-        ? {
-            OR: [
-              { cluster: { contains: query.search, mode: 'insensitive' } },
-              { region: { contains: query.search, mode: 'insensitive' } },
-              { dockNo: { contains: query.search, mode: 'insensitive' } },
-              { plateNumber: { contains: query.search, mode: 'insensitive' } },
-              { linehaulTripNo: { contains: query.search, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-    };
-  }
-
   private roleScope(actor: Actor): Prisma.RequestWhereInput {
     const fresh = { createdAt: { gte: new Date(Date.now() - TWELVE_HOURS_MS) } };
     switch (actor.effectiveRole) {
@@ -717,14 +729,6 @@ function factsFor(
     hasDriverId: Boolean(body.driver_id?.trim()),
     hasTripNumber: Boolean(body.linehaul_trip_no?.trim() || body.trip_number?.trim()),
   };
-}
-
-function statusesFor(actor: Actor, status?: string): string[] {
-  if (!status) return [];
-  if (status === 'PENDING' && (actor.effectiveRole === 'fte_mm' || actor.effectiveRole === 'doc_officer')) {
-    return ['PENDING', 'REROUTED'];
-  }
-  return [status];
 }
 
 function displayStatus(role: string, status: string): string {
