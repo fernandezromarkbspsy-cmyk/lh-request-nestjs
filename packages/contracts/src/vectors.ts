@@ -1,0 +1,272 @@
+import type { WorkflowFacts } from './workflow.js';
+import type { WorkflowAction } from './domain.js';
+
+/**
+ * Copied from specs/workflow-decision-vectors.json in the Laravel repository.
+ * Both implementations must pass these. Do not edit to make a test pass.
+ */
+export interface DecisionVector {
+  name: string;
+  action: WorkflowAction;
+  facts: Partial<WorkflowFacts>;
+  allowed: boolean;
+  reason: string;
+}
+
+export const decisionVectors: DecisionVector[] = [
+  {
+    name: 'OPS PIC can create a draft',
+    action: 'create',
+    facts: { actorRole: 'ops_pic', actorId: 'pic-1' },
+    allowed: true,
+    reason: 'allowed',
+  },
+  {
+    name: 'FTE Ops can approve a pending request',
+    action: 'approve',
+    facts: { actorRole: 'fte_ops', actorId: 'ops-1', status: 'PENDING' },
+    allowed: true,
+    reason: 'allowed',
+  },
+  {
+    name: 'FTE MM cannot approve a pending request',
+    action: 'approve',
+    facts: { actorRole: 'fte_mm', actorId: 'mm-1', status: 'PENDING' },
+    allowed: false,
+    reason: 'role_not_allowed',
+  },
+  {
+    name: 'FTE MM cannot assign a truck before approval',
+    action: 'assign-truck',
+    facts: {
+      actorRole: 'fte_mm',
+      actorId: 'mm-1',
+      status: 'REQUESTED',
+      approvalStatus: 'PENDING',
+      hasPlateNumber: true,
+    },
+    allowed: false,
+    reason: 'approval_required',
+  },
+  {
+    name: 'FTE MM can assign a truck after approval',
+    action: 'assign-truck',
+    facts: {
+      actorRole: 'fte_mm',
+      actorId: 'mm-1',
+      status: 'REQUESTED',
+      approvalStatus: 'APPROVED',
+      hasPlateNumber: true,
+    },
+    allowed: true,
+    reason: 'allowed',
+  },
+  {
+    name: 'OPS PIC cannot edit requests',
+    action: 'edit',
+    facts: {
+      actorRole: 'ops_pic',
+      actorId: 'pic-1',
+      ownerId: 'pic-1',
+      status: 'PENDING',
+      hasEditRemarks: true,
+    },
+    allowed: false,
+    reason: 'role_or_status_not_allowed',
+  },
+  {
+    name: 'FTE Ops must provide edit remarks',
+    action: 'edit',
+    facts: {
+      actorRole: 'fte_ops',
+      actorId: 'ops-1',
+      status: 'PENDING',
+      hasEditRemarks: false,
+    },
+    allowed: false,
+    reason: 'edit_remarks_required',
+  },
+  {
+    name: 'DOC Officer can assign a driver while docking',
+    action: 'mark-docked',
+    facts: {
+      actorRole: 'doc_officer',
+      actorId: 'doc-1',
+      status: 'DOCKING',
+      driverId: null,
+      hasDriverId: true,
+    },
+    allowed: true,
+    reason: 'allowed',
+  },
+  {
+    name: 'DOC Officer can reassign a driver only when one is already assigned',
+    action: 'reassign-driver',
+    facts: {
+      actorRole: 'doc_officer',
+      actorId: 'doc-1',
+      status: 'DOCKING',
+      driverId: '123',
+      hasDriverId: true,
+    },
+    allowed: true,
+    reason: 'allowed',
+  },
+  {
+    name: 'OPS PIC can confirm a docked trip only after driver assignment',
+    action: 'mark-docked',
+    facts: {
+      actorRole: 'ops_pic',
+      actorId: 'pic-1',
+      ownerId: 'pic-1',
+      status: 'DOCKING',
+      driverId: null,
+      hasTripNumber: true,
+    },
+    allowed: false,
+    reason: 'driver_required',
+  },
+  {
+    name: 'Any OPS PIC can update a trip number on a non-terminal request',
+    action: 'update-linehaul-trip',
+    facts: {
+      actorRole: 'ops_pic',
+      actorId: 'pic-2',
+      ownerId: 'pic-1',
+      status: 'PENDING',
+      hasTripNumber: true,
+    },
+    allowed: true,
+    reason: 'allowed',
+  },
+  {
+    name: 'OPS PIC cannot update a trip number on a terminal request',
+    action: 'update-linehaul-trip',
+    facts: {
+      actorRole: 'ops_pic',
+      actorId: 'pic-2',
+      ownerId: 'pic-1',
+      status: 'REJECTED',
+      hasTripNumber: true,
+    },
+    allowed: false,
+    reason: 'status_not_allowed',
+  },
+];
+
+export const roleStatusMatrix = {
+  roles: ['ops_pic', 'fte_ops', 'fte_mm', 'doc_officer'],
+  statuses: [
+    'PENDING',
+    'REQUESTED',
+    'CANCELLED',
+    'REJECTED',
+    'REROUTED',
+    'ASSIGNED',
+    'DOCKING',
+    'DOCKED',
+  ],
+  actions: [
+    'edit',
+    'approve',
+    'reject-ops',
+    'reject-mm',
+    'cancel',
+    'assign-truck',
+    'mark-docked',
+    'reassign-driver',
+    'update-linehaul-trip',
+  ],
+  allowedRolesByActionAndStatus: {
+    edit: {
+      PENDING: ['fte_ops', 'fte_mm'],
+      REQUESTED: ['fte_ops', 'fte_mm'],
+      CANCELLED: ['fte_ops', 'fte_mm'],
+      REJECTED: ['fte_ops', 'fte_mm'],
+      REROUTED: ['fte_ops', 'fte_mm'],
+      ASSIGNED: ['fte_ops', 'fte_mm'],
+      DOCKING: ['fte_ops', 'fte_mm'],
+      DOCKED: ['fte_ops', 'fte_mm'],
+    },
+    approve: {
+      PENDING: ['fte_ops'],
+      REQUESTED: [],
+      CANCELLED: [],
+      REJECTED: [],
+      REROUTED: ['fte_ops'],
+      ASSIGNED: [],
+      DOCKING: [],
+      DOCKED: [],
+    },
+    'reject-ops': {
+      PENDING: ['fte_ops', 'fte_mm'],
+      REQUESTED: ['fte_ops', 'fte_mm'],
+      CANCELLED: [],
+      REJECTED: [],
+      REROUTED: ['fte_ops', 'fte_mm'],
+      ASSIGNED: ['fte_ops', 'fte_mm'],
+      DOCKING: ['fte_ops', 'fte_mm'],
+      DOCKED: ['fte_ops', 'fte_mm'],
+    },
+    'reject-mm': {
+      PENDING: ['fte_ops', 'fte_mm'],
+      REQUESTED: ['fte_ops', 'fte_mm'],
+      CANCELLED: [],
+      REJECTED: [],
+      REROUTED: ['fte_ops', 'fte_mm'],
+      ASSIGNED: ['fte_ops', 'fte_mm'],
+      DOCKING: ['fte_ops', 'fte_mm'],
+      DOCKED: ['fte_ops', 'fte_mm'],
+    },
+    cancel: {
+      PENDING: ['fte_ops', 'fte_mm'],
+      REQUESTED: ['fte_ops', 'fte_mm'],
+      CANCELLED: [],
+      REJECTED: [],
+      REROUTED: ['fte_ops', 'fte_mm'],
+      ASSIGNED: ['fte_ops', 'fte_mm'],
+      DOCKING: ['fte_ops', 'fte_mm'],
+      DOCKED: ['fte_ops', 'fte_mm'],
+    },
+    'assign-truck': {
+      PENDING: [],
+      REQUESTED: ['fte_mm'],
+      CANCELLED: [],
+      REJECTED: [],
+      REROUTED: [],
+      ASSIGNED: [],
+      DOCKING: [],
+      DOCKED: [],
+    },
+    'mark-docked': {
+      PENDING: [],
+      REQUESTED: [],
+      CANCELLED: [],
+      REJECTED: [],
+      REROUTED: [],
+      ASSIGNED: [],
+      DOCKING: ['ops_pic', 'doc_officer'],
+      DOCKED: [],
+    },
+    'reassign-driver': {
+      PENDING: [],
+      REQUESTED: [],
+      CANCELLED: [],
+      REJECTED: [],
+      REROUTED: [],
+      ASSIGNED: [],
+      DOCKING: ['doc_officer'],
+      DOCKED: [],
+    },
+    'update-linehaul-trip': {
+      PENDING: ['ops_pic'],
+      REQUESTED: ['ops_pic'],
+      CANCELLED: [],
+      REJECTED: [],
+      REROUTED: ['ops_pic'],
+      ASSIGNED: ['ops_pic'],
+      DOCKING: ['ops_pic'],
+      DOCKED: [],
+    },
+  } as Record<string, Record<string, string[]>>,
+};

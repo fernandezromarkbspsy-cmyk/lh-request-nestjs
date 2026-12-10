@@ -1,0 +1,764 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
+import {
+  evaluateWorkflow,
+  nextActionRole,
+  type ActionBody,
+  type CreateRequestInput,
+  type ListQuery,
+  type WorkflowAction,
+  type WorkflowDecision,
+  type WorkflowFacts,
+} from '@soc5/contracts';
+import { PrismaService } from '../prisma/prisma.service';
+import type { Actor } from '../common/actor';
+import { defaultBusinessDates, manilaDayEnd, manilaDayStart } from '../common/manila';
+import { OutboxService } from '../outbox/outbox.service';
+
+const TWELVE_HOURS_MS = 12 * 3_600_000;
+
+@Injectable()
+export class RequestsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly outbox: OutboxService,
+  ) {}
+
+  // ---------------------------------------------------------------- reads
+
+  async list(actor: Actor, query: ListQuery) {
+    const where = this.listWhere(actor, query);
+    const perPage = Math.min(query.per_page, 100);
+    const [total, rows] = await this.prisma.$transaction([
+      this.prisma.request.count({ where }),
+      this.prisma.request.findMany({
+        where,
+        orderBy: [{ status: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
+        skip: (query.page - 1) * perPage,
+        take: perPage,
+      }),
+    ]);
+
+    return {
+      data: rows.map((row) => this.forActor(actor, row)),
+      meta: {
+        current_page: query.page,
+        per_page: perPage,
+        total,
+        last_page: Math.max(1, Math.ceil(total / perPage)),
+      },
+    };
+  }
+
+  async statusCounts(actor: Actor, query: ListQuery) {
+    const where = this.listWhere(actor, query, { ignoreStatus: true });
+    const grouped = await this.prisma.request.groupBy({
+      by: ['status'],
+      where,
+      _count: { _all: true },
+    });
+    const byStatus: Record<string, number> = {};
+    for (const row of grouped) byStatus[row.status] = row._count._all;
+    return {
+      by_status: byStatus,
+      total: Object.values(byStatus).reduce((sum, value) => sum + value, 0),
+    };
+  }
+
+  /** Bounded, role-scoped action queue with an opaque (created_at, id) cursor. */
+  async queue(actor: Actor, query: ListQuery) {
+    const limit = Math.min(query.limit ?? 100, 100);
+    const where: Prisma.RequestWhereInput = { AND: [this.roleScope(actor)] };
+    if (query.cursor) {
+      const { createdAt, id } = decodeCursor(query.cursor);
+      where.AND = [
+        ...(where.AND as Prisma.RequestWhereInput[]),
+        {
+          OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }],
+        },
+      ];
+    }
+    const rows = await this.prisma.request.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+    });
+    const hasMore = rows.length > limit;
+    const data = rows.slice(0, limit).map((row) => this.forActor(actor, row));
+    const last = data.at(-1);
+    return {
+      data,
+      has_more: hasMore,
+      next_cursor: hasMore && last ? encodeCursor(new Date(last.created_at), last.id) : null,
+      limit,
+    };
+  }
+
+  async show(actor: Actor, id: string) {
+    const row = await this.prisma.request.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Request not found');
+    this.assertVisible(actor, row);
+    return { data: this.forActor(actor, row) };
+  }
+
+  async events(actor: Actor, id: string, limit = 50, cursor?: string) {
+    await this.show(actor, id);
+    const events = await this.prisma.requestEvent.findMany({
+      where: { requestId: id, ...(cursor ? { id: { lt: BigInt(cursor) } } : {}) },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: Math.min(limit, 100) + 1,
+    });
+    const hasMore = events.length > limit;
+    const page = events.slice(0, limit);
+    return {
+      data: page.map((event) => ({ ...event, id: event.id.toString() })),
+      has_more: hasMore,
+      next_cursor: hasMore ? page.at(-1)?.id.toString() ?? null : null,
+      limit,
+    };
+  }
+
+  // --------------------------------------------------------------- writes
+
+  async create(actor: Actor, input: CreateRequestInput) {
+    const decision = evaluateWorkflow('create', baseFacts(actor));
+    if (!decision.allowed) throw new ForbiddenException('You cannot create requests.');
+
+    const id = randomUUID();
+    return this.prisma.$transaction(async (tx) => {
+      const request = await tx.request.create({
+        data: {
+          id,
+          clusterId: input.cluster_id ?? null,
+          cluster: input.cluster,
+          region: input.region,
+          dockNo: input.dock_no,
+          backlogs: input.backlogs,
+          truckSize: toPrismaTruckSize(input.truck_size),
+          truckType: input.truck_type,
+          workflow: 'outbound',
+          provideTime: input.provide_time ? new Date(input.provide_time) : null,
+          status: 'PENDING',
+          createdBy: actor.id,
+        },
+      });
+
+      const event = await tx.requestEvent.create({
+        data: {
+          requestId: id,
+          actorId: actor.id,
+          eventType: 'REQUEST_CREATED',
+          toStatus: 'PENDING',
+          metadata: { lh_type_request: null },
+        },
+      });
+
+      await this.notify(tx, {
+        requestId: id,
+        targetRole: 'fte_ops',
+        eventType: 'REQUEST_CREATED',
+        title: 'New request',
+        body: 'A truck request needs review.',
+      });
+
+      await this.outbox.enqueue(tx, {
+        eventType: 'notification',
+        idempotencyKey: `request_event:${event.id}:notification`,
+        aggregateId: id,
+        payload: { requestId: id, eventType: 'REQUEST_CREATED' },
+      });
+      await this.outbox.enqueue(tx, {
+        eventType: 'seatalk.provision',
+        idempotencyKey: `request_event:${event.id}:seatalk`,
+        aggregateId: id,
+        payload: { requestId: id },
+      });
+
+      return { data: this.forActor(actor, request) };
+    });
+  }
+
+  async update(actor: Actor, id: string, input: Partial<CreateRequestInput> & { edit_remarks: string }) {
+    return this.prisma.$transaction(async (tx) => {
+      const request = await this.lock(tx, id);
+      const decision = evaluateWorkflow('edit', factsFor(actor, request, {
+        edit_remarks: input.edit_remarks,
+      }));
+      if (!decision.allowed && decision.reason === 'edit_remarks_required') {
+        throw new UnprocessableEntityException({
+          message: 'The given data was invalid.',
+          errors: { edit_remarks: ['Edit remarks are required for this request edit.'] },
+        });
+      }
+      if (!decision.allowed) {
+        throw new ForbiddenException('You cannot edit this request at its current workflow stage.');
+      }
+
+      const terminal = ['CANCELLED', 'REJECTED', 'DOCKED'].includes(request.status);
+      const eventType =
+        request.status === 'DOCKED'
+          ? 'REQUEST_EDITED_AFTER_DOCKED'
+          : terminal
+            ? 'REQUEST_EDITED_AFTER_TERMINAL'
+            : 'REQUEST_EDITED';
+
+      const data: Prisma.RequestUpdateInput = {
+        ...(input.cluster !== undefined ? { cluster: input.cluster } : {}),
+        ...(input.region !== undefined ? { region: input.region } : {}),
+        ...(input.dock_no !== undefined ? { dockNo: input.dock_no } : {}),
+        ...(input.backlogs !== undefined ? { backlogs: input.backlogs } : {}),
+        ...(input.truck_size !== undefined ? { truckSize: toPrismaTruckSize(input.truck_size) } : {}),
+      };
+
+      const updated = await tx.request.update({ where: { id }, data });
+      const event = await tx.requestEvent.create({
+        data: {
+          requestId: id,
+          actorId: actor.id,
+          eventType,
+          fromStatus: request.status,
+          toStatus: request.status,
+          metadata: {
+            changes: data as Prisma.InputJsonValue,
+            source: 'WEB',
+            edit_remarks: input.edit_remarks.trim(),
+          },
+        },
+      });
+
+      if (terminal) {
+        await this.notify(tx, {
+          requestId: id,
+          userId: request.createdBy,
+          eventType,
+          title: 'Terminal request details corrected',
+          body: `Details for request ${id} were corrected. Its ${request.status} status remains unchanged.`,
+        });
+      } else {
+        await this.notify(tx, {
+          requestId: id,
+          userId: request.createdBy,
+          eventType,
+          title: 'Request updated',
+          body: `Request ${id} was updated.`,
+        });
+      }
+
+      await this.outbox.enqueue(tx, {
+        eventType: 'google-sheets.sync',
+        idempotencyKey: `request_event:${event.id}:sheets`,
+        aggregateId: id,
+        payload: { requestId: id },
+      });
+
+      return { data: this.forActor(actor, updated) };
+    });
+  }
+
+  async action(actor: Actor, id: string, action: WorkflowAction, body: ActionBody) {
+    return this.prisma.$transaction(async (tx) => {
+      const request = await this.lock(tx, id);
+      const facts = factsFor(actor, request, body);
+      const decision = evaluateWorkflow(action, facts);
+
+      switch (action) {
+        case 'approve':
+          this.assertAllowed(decision, request, action);
+          return this.finish(tx, actor, request, {
+            status: 'REQUESTED',
+            eventType: 'REQUEST_APPROVED',
+            data: {
+              approvalStatus: 'APPROVED',
+              approvalSource: 'WEB',
+              approvedBy: actor.id,
+              approvedAt: new Date(),
+              approvalVersion: (request.approvalVersion ?? 0) + 1,
+              approvalCorrelationId: randomUUID(),
+            },
+          });
+
+        case 'reject-ops':
+        case 'reject-mm': {
+          this.assertAllowed(decision, request, action);
+          return this.finish(tx, actor, request, {
+            status: 'REJECTED',
+            eventType: 'REQUEST_REJECTED',
+            data: {
+              rejectionRemarks: body.rejection_remarks?.trim() ?? null,
+              rejectedBy: actor.id,
+              rejectedAt: new Date(),
+              approvalStatus: 'REJECTED',
+              approvalSource: 'WEB',
+              approvalVersion: (request.approvalVersion ?? 0) + 1,
+              approvalCorrelationId: randomUUID(),
+            },
+          });
+        }
+
+        case 'cancel': {
+          if (!decision.allowed && decision.reason === 'cancellation_remarks_required') {
+            throw new UnprocessableEntityException({
+              message: 'The given data was invalid.',
+              errors: {
+                cancellation_remarks: [
+                  'Cancellation remarks are required for FTE OPS and FTE MM and must not exceed 2000 characters.',
+                ],
+              },
+            });
+          }
+          this.assertAllowed(decision, request, action);
+          return this.finish(tx, actor, request, {
+            status: 'CANCELLED',
+            eventType: 'REQUEST_CANCELLED',
+            data: {
+              cancellationRemarks: body.cancellation_remarks?.trim() ?? null,
+              approvalStatus: 'CANCELLED',
+              approvalSource: 'WEB',
+              rejectionReturnRole: null,
+              approvalVersion: (request.approvalVersion ?? 0) + 1,
+              approvalCorrelationId: randomUUID(),
+            },
+            notifyRoles: ['fte_ops', 'fte_mm', 'doc_officer'],
+          });
+        }
+
+        case 'assign-truck':
+          this.assertAllowed(decision, request, action);
+          return this.finish(tx, actor, request, {
+            status: 'DOCKING',
+            eventType: 'TRUCK_ASSIGNED',
+            data: {
+              plateNumber: body.plate_number?.trim() ?? null,
+              provideTime: new Date(),
+              ...(body.truck_size ? { truckSize: toPrismaTruckSize(body.truck_size) } : {}),
+              ...(body.truck_type ? { truckType: body.truck_type } : {}),
+            },
+            notifyRoles: ['doc_officer'],
+          });
+
+        case 'mark-docked':
+          if (actor.effectiveRole === 'doc_officer') {
+            return this.assignDriver(tx, actor, request, 'DRIVER_ASSIGNED', body);
+          }
+          this.assertAllowed(decision, request, action);
+          return this.finish(tx, actor, request, {
+            status: 'DOCKED',
+            eventType: 'TRUCK_DOCKED',
+            data: {
+              linehaulTripNo: body.linehaul_trip_no?.trim() ?? body.trip_number?.trim() ?? null,
+              linehaulTripAt: new Date(),
+              dockedTime: new Date(),
+            },
+            closeApprovals: true,
+          });
+
+        case 'reassign-driver':
+          this.assertAllowed(decision, request, action);
+          return this.assignDriver(tx, actor, request, 'DRIVER_REASSIGNED', body, true);
+
+        case 'update-linehaul-trip': {
+          this.assertAllowed(decision, request, action);
+          const tripNumber = (body.linehaul_trip_no ?? body.trip_number ?? '').trim();
+          if (!tripNumber) {
+            throw new UnprocessableEntityException({
+              message: 'The given data was invalid.',
+              errors: { linehaul_trip_no: ['Linehaul trip number is required.'] },
+            });
+          }
+          const updated = await tx.request.update({
+            where: { id },
+            data: { linehaulTripNo: tripNumber },
+          });
+          await tx.requestEvent.create({
+            data: {
+              requestId: id,
+              actorId: actor.id,
+              eventType: 'REQUEST_LINEHAUL_TRIP_UPDATED',
+              fromStatus: request.status,
+              toStatus: request.status,
+              metadata: {
+                linehaul_trip_no: tripNumber,
+                previous_linehaul_trip_no: request.linehaulTripNo,
+                source: 'WEB',
+              },
+            },
+          });
+          return { data: this.forActor(actor, updated) };
+        }
+
+        case 'create':
+        case 'edit':
+          throw new ConflictException('This action is not available on an existing request.');
+      }
+    });
+  }
+
+  async bulkApprove(actor: Actor, ids: string[]) {
+    const decision = evaluateWorkflow('approve', baseFacts(actor));
+    if (decision.reason === 'role_not_allowed') {
+      throw new ForbiddenException('Only FTE Ops can bulk approve requests.');
+    }
+    const approved = [];
+    for (const id of ids) {
+      approved.push(await this.action(actor, id, 'approve', {}));
+    }
+    return { data: approved, summary: { total: ids.length, succeeded: approved.length } };
+  }
+
+  // -------------------------------------------------------------- helpers
+
+  private async finish(
+    tx: Prisma.TransactionClient,
+    actor: Actor,
+    request: { id: string; status: string; createdBy: string },
+    input: {
+      status: 'REQUESTED' | 'REJECTED' | 'CANCELLED' | 'DOCKING' | 'DOCKED';
+      eventType: string;
+      data: Prisma.RequestUpdateInput;
+      notifyRoles?: Array<'fte_ops' | 'fte_mm' | 'doc_officer'>;
+      closeApprovals?: boolean;
+    },
+  ) {
+    const updated = await tx.request.update({
+      where: { id: request.id },
+      data: { ...input.data, status: input.status },
+    });
+    const event = await tx.requestEvent.create({
+      data: {
+        requestId: request.id,
+        actorId: actor.id,
+        eventType: input.eventType,
+        fromStatus: request.status as never,
+        toStatus: input.status as never,
+        metadata: { source: 'WEB' },
+      },
+    });
+
+    await this.notify(tx, {
+      requestId: request.id,
+      userId: request.createdBy,
+      eventType: input.eventType,
+      title: input.eventType.replaceAll('_', ' '),
+      body: `Request ${request.id} is now ${input.status}.`,
+    });
+    for (const role of input.notifyRoles ?? []) {
+      await this.notify(tx, {
+        requestId: request.id,
+        targetRole: role,
+        eventType: input.eventType,
+        title: input.eventType.replaceAll('_', ' '),
+        body: `Request ${request.id} is now ${input.status}.`,
+      });
+    }
+
+    await this.outbox.enqueue(tx, {
+      eventType: 'google-sheets.sync',
+      idempotencyKey: `request_event:${event.id}:sheets`,
+      aggregateId: request.id,
+      payload: { requestId: request.id },
+    });
+    if (input.closeApprovals) {
+      await this.outbox.enqueue(tx, {
+        eventType: 'seatalk.sync',
+        idempotencyKey: `request_event:${event.id}:seatalk-close`,
+        aggregateId: request.id,
+        payload: { requestId: request.id, reason: 'docked' },
+      });
+    }
+
+    return { data: this.forActor(actor, updated) };
+  }
+
+  private async assignDriver(
+    tx: Prisma.TransactionClient,
+    actor: Actor,
+    request: { id: string; status: string; createdBy: string; driverId: string | null },
+    eventType: 'DRIVER_ASSIGNED' | 'DRIVER_REASSIGNED',
+    body: ActionBody,
+    isReassign = false,
+  ) {
+    const driverId = (body.driver_id ?? '').trim();
+    if (!/^\d{1,10}$/.test(driverId)) {
+      throw new UnprocessableEntityException({
+        message: 'The given data was invalid.',
+        errors: { driver_id: ['Driver ID must contain 1 to 10 digits.'] },
+      });
+    }
+    const updated = await tx.request.update({
+      where: { id: request.id },
+      data: { driverId, driverAssignedAt: new Date(), status: 'DOCKING' },
+    });
+    const event = await tx.requestEvent.create({
+      data: {
+        requestId: request.id,
+        actorId: actor.id,
+        eventType,
+        fromStatus: 'DOCKING',
+        toStatus: 'DOCKING',
+        metadata: {
+          driver_id: driverId,
+          previous_driver_id: request.driverId,
+          source: 'WEB',
+          reassigned: isReassign,
+        },
+      },
+    });
+    await this.notify(tx, {
+      requestId: request.id,
+      userId: request.createdBy,
+      eventType,
+      title: 'Driver assignment complete',
+      body: `Driver ID ${driverId} is assigned to request ${request.id}.`,
+    });
+    await this.outbox.enqueue(tx, {
+      eventType: 'google-sheets.sync',
+      idempotencyKey: `request_event:${event.id}:sheets`,
+      aggregateId: request.id,
+      payload: { requestId: request.id },
+    });
+    return { data: this.forActor(actor, updated) };
+  }
+
+  private async notify(
+    tx: Prisma.TransactionClient,
+    input: {
+      requestId: string;
+      eventType: string;
+      title: string;
+      body: string;
+      userId?: string;
+      targetRole?: 'fte_ops' | 'fte_mm' | 'doc_officer' | 'ops_pic';
+    },
+  ) {
+    await tx.notification.create({
+      data: {
+        requestId: input.requestId,
+        userId: input.userId ?? null,
+        targetRole: input.targetRole ?? null,
+        eventType: input.eventType,
+        title: input.title,
+        body: input.body,
+      },
+    });
+  }
+
+  /** SELECT ... FOR UPDATE, then load the row inside the same transaction. */
+  private async lock(tx: Prisma.TransactionClient, id: string) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM requests WHERE id = ${id}::uuid FOR UPDATE
+    `;
+    if (rows.length === 0) throw new NotFoundException('Request not found');
+    return tx.request.findUniqueOrThrow({ where: { id } });
+  }
+
+  private listWhere(
+    actor: Actor,
+    query: ListQuery,
+    options: { ignoreStatus?: boolean } = {},
+  ): Prisma.RequestWhereInput {
+    const { dateFrom, dateTo } = defaultBusinessDates();
+    const statuses = statusesFor(actor, query.status);
+    return {
+      createdAt: { gte: new Date(Date.now() - TWELVE_HOURS_MS) },
+      requestTimestamp: {
+        gte: manilaDayStart(query.date_from ?? dateFrom),
+        lte: manilaDayEnd(query.date_to ?? dateTo),
+      },
+      ...(!options.ignoreStatus && statuses.length
+        ? { status: { in: statuses as never } }
+        : {}),
+      ...(query.workflow ? { workflow: query.workflow.toLowerCase() } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { cluster: { contains: query.search, mode: 'insensitive' } },
+              { region: { contains: query.search, mode: 'insensitive' } },
+              { dockNo: { contains: query.search, mode: 'insensitive' } },
+              { plateNumber: { contains: query.search, mode: 'insensitive' } },
+              { linehaulTripNo: { contains: query.search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+  }
+
+  private roleScope(actor: Actor): Prisma.RequestWhereInput {
+    const fresh = { createdAt: { gte: new Date(Date.now() - TWELVE_HOURS_MS) } };
+    switch (actor.effectiveRole) {
+      case 'fte_ops':
+        return { ...fresh, status: { in: ['PENDING', 'REROUTED'] } };
+      case 'fte_mm':
+        return { ...fresh, status: 'REQUESTED' };
+      case 'doc_officer':
+        return {
+          ...fresh,
+          status: 'DOCKING',
+          OR: [{ driverId: null }, { driverId: '' }],
+        };
+      case 'ops_pic':
+        return {
+          ...fresh,
+          OR: [
+            { status: 'DOCKED' },
+            { status: 'DOCKING', AND: [{ driverId: { not: null } }, { driverId: { not: '' } }] },
+          ],
+        };
+      default:
+        return { ...fresh, id: '00000000-0000-0000-0000-000000000000' };
+    }
+  }
+
+  private assertVisible(actor: Actor, row: { createdBy: string }): void {
+    const role = actor.effectiveRole;
+    if (role === 'ops_pic' || role === 'fte_ops' || role === 'fte_mm' || role === 'doc_officer') {
+      return;
+    }
+    if (row.createdBy !== actor.id) {
+      throw new ForbiddenException('You cannot view this request.');
+    }
+  }
+
+  private assertAllowed(
+    decision: WorkflowDecision,
+    request: { status: string },
+    action: string,
+  ): void {
+    if (decision.allowed) return;
+    switch (decision.reason) {
+      case 'role_not_allowed':
+      case 'role_or_status_not_allowed':
+        throw new ForbiddenException('You do not have permission to do this.');
+      case 'status_not_allowed':
+        throw new ConflictException(`Cannot ${action} a ${request.status} request.`);
+      case 'approval_required':
+        throw new ConflictException(
+          'FTE MM can assign a truck only after FTE Ops approves the request.',
+        );
+      case 'driver_already_assigned':
+        throw new ConflictException(
+          'A Driver ID is already assigned. Use the explicit reassignment action.',
+        );
+      case 'driver_not_assigned':
+        throw new ConflictException(
+          'A Driver ID must already be assigned before it can be reassigned.',
+        );
+      case 'driver_required':
+        throw new UnprocessableEntityException({
+          message: 'The given data was invalid.',
+          errors: { driver_id: ['Driver ID is required before entering the linehaul trip number.'] },
+        });
+      case 'plate_number_required':
+        throw new UnprocessableEntityException({
+          message: 'The given data was invalid.',
+          errors: { plate_number: ['Plate number is required.'] },
+        });
+      default:
+        throw new ForbiddenException('You do not have permission to do this.');
+    }
+  }
+
+  private forActor(actor: Actor, row: Record<string, any>): Record<string, any> {
+    return {
+      ...row,
+      display_status: displayStatus(actor.effectiveRole, row.status),
+      next_action_role: nextActionRole({ status: row.status, driver_id: row.driverId ?? row.driver_id }),
+    };
+  }
+}
+
+function baseFacts(actor: Actor): WorkflowFacts {
+  return {
+    actorRole: actor.effectiveRole,
+    actorId: actor.id,
+    ownerId: null,
+    status: '',
+    driverId: null,
+    approvalStatus: null,
+    rejectionReturnRole: null,
+    hasEditRemarks: false,
+    hasRejectionRemarks: false,
+    hasCancellationRemarks: false,
+    hasPlateNumber: false,
+    hasDriverId: false,
+    hasTripNumber: false,
+  };
+}
+
+function factsFor(
+  actor: Actor,
+  request: {
+    status: string;
+    driverId: string | null;
+    createdBy: string;
+    approvalStatus: string | null;
+    rejectionReturnRole: string | null;
+  },
+  body: Partial<ActionBody> & { edit_remarks?: string },
+): WorkflowFacts {
+  return {
+    actorRole: actor.effectiveRole,
+    actorId: actor.id,
+    ownerId: request.createdBy,
+    status: request.status,
+    driverId: request.driverId,
+    approvalStatus: request.approvalStatus,
+    rejectionReturnRole: request.rejectionReturnRole,
+    hasEditRemarks: Boolean(body.edit_remarks?.trim()),
+    hasRejectionRemarks: Boolean(body.rejection_remarks?.trim() || body.remarks?.trim()),
+    hasCancellationRemarks: Boolean(body.cancellation_remarks?.trim() || body.remarks?.trim()),
+    hasPlateNumber: Boolean(body.plate_number?.trim()),
+    hasDriverId: Boolean(body.driver_id?.trim()),
+    hasTripNumber: Boolean(body.linehaul_trip_no?.trim() || body.trip_number?.trim()),
+  };
+}
+
+function statusesFor(actor: Actor, status?: string): string[] {
+  if (!status) return [];
+  if (status === 'PENDING' && (actor.effectiveRole === 'fte_mm' || actor.effectiveRole === 'doc_officer')) {
+    return ['PENDING', 'REROUTED'];
+  }
+  return [status];
+}
+
+function displayStatus(role: string, status: string): string {
+  if (status === 'DOCKING' && role === 'fte_mm') return 'ASSIGNED';
+  if (status === 'REROUTED' && (role === 'fte_mm' || role === 'doc_officer')) return 'PENDING';
+  return status;
+}
+
+function toPrismaTruckSize(value: string) {
+  const map: Record<string, string> = {
+    '4W': 'W4',
+    '6W': 'W6',
+    '10W': 'W10',
+    '6WF': 'W6F',
+    '4WAUV': 'W4AUV',
+    '4WCV': 'W4CV',
+  };
+  return (map[value] ?? value) as never;
+}
+
+function encodeCursor(createdAt: Date, id: string): string {
+  return Buffer.from(JSON.stringify({ created_at: createdAt.toISOString(), id }))
+    .toString('base64url');
+}
+
+function decodeCursor(cursor: string): { createdAt: Date; id: string } {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (typeof parsed.created_at !== 'string' || typeof parsed.id !== 'string') throw new Error();
+    return { createdAt: new Date(parsed.created_at), id: parsed.id };
+  } catch {
+    throw new UnprocessableEntityException({
+      message: 'The queue cursor is invalid.',
+      errors: { cursor: ['The queue cursor is invalid.'] },
+    });
+  }
+}

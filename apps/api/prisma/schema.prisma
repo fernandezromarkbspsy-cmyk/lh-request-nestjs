@@ -1,0 +1,202 @@
+// Read-only mirror of the existing SOC5 PostgreSQL schema.
+// The Laravel app still owns migrations. Do not run `prisma migrate` here.
+// Refresh with: npx prisma db pull --schema prisma/schema.prisma (staging copy).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_DATABASE_URL")
+}
+
+enum UserRole {
+  ops_pic
+  fte_ops
+  fte_mm
+  doc_officer
+}
+
+enum RequestStatus {
+  PENDING
+  REQUESTED
+  REJECTED
+  REROUTED
+  ASSIGNED
+  DOCKING
+  DOCKED
+  CANCELLED
+}
+
+enum TruckSize {
+  W4     @map("4W")
+  W6     @map("6W")
+  W10    @map("10W")
+  W6F    @map("6WF")
+  W4AUV  @map("4WAUV")
+  W4CV   @map("4WCV")
+}
+
+enum TruckType {
+  WETLEASE
+  DRYLEASE
+}
+
+model Profile {
+  id        String   @id @db.Uuid
+  name      String
+  role      UserRole
+  opsId     String?  @unique @map("ops_id")
+  email     String?  @unique
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  requests     Request[]      @relation("RequestCreator")
+  events       RequestEvent[]
+  notifications Notification[]
+
+  @@map("profiles")
+}
+
+model Cluster {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clusterName String    @map("cluster_name")
+  hubName     String    @map("hub_name")
+  region      String
+  dockNumber  String    @map("dock_number")
+  backlogs    Int       @default(0)
+  backlogsTs  DateTime? @map("backlogs_ts") @db.Timestamptz(6)
+  active      Boolean   @default(true)
+
+  requests Request[] @relation("ClusterRequests")
+
+  @@unique([clusterName, hubName, dockNumber])
+  @@map("clusters")
+}
+
+model Request {
+  id               String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestTimestamp DateTime      @default(now()) @map("request_timestamp") @db.Timestamptz(6)
+  clusterId        String?       @map("cluster_id") @db.Uuid
+  cluster          String
+  region           String
+  dockNo           String        @map("dock_no")
+  backlogs         Int           @default(0)
+  backlogsTimestamp DateTime?    @map("backlogs_timestamp") @db.Timestamptz(6)
+  obFte            String?       @map("ob_fte")
+  obOpsPic         String?       @map("ob_ops_pic")
+  midmileFte       String?       @map("midmile_fte")
+  truckSize        TruckSize     @map("truck_size")
+  truckType        TruckType     @map("truck_type")
+  plateNumber      String?       @map("plate_number")
+  provideTime      DateTime?     @map("provide_time") @db.Timestamptz(6)
+  linehaulTripNo   String?       @map("linehaul_trip_no")
+  dockedTime       DateTime?     @map("docked_time") @db.Timestamptz(6)
+  status           RequestStatus @default(PENDING)
+  workflow         String?       @db.VarChar(16)
+  rejectionRemarks String?       @map("rejection_remarks")
+  cancellationRemarks String?    @map("cancellation_remarks")
+  driverId         String?       @map("driver_id")
+  driverAssignedAt DateTime?     @map("driver_assigned_at") @db.Timestamptz(6)
+  linehaulTripAt   DateTime?     @map("linehaul_trip_at") @db.Timestamptz(6)
+  approvalStatus   String?       @map("approval_status")
+  approvalSource   String?       @map("approval_source")
+  approvalVersion  Int?          @map("approval_version")
+  approvalCorrelationId String?  @map("approval_correlation_id") @db.Uuid
+  rejectionReturnRole UserRole?  @map("rejection_return_role")
+  approvedBy       String?       @map("approved_by") @db.Uuid
+  rejectedBy       String?       @map("rejected_by") @db.Uuid
+  createdBy        String        @map("created_by") @db.Uuid
+  approvedAt       DateTime?     @map("approved_at") @db.Timestamptz(6)
+  rejectedAt       DateTime?     @map("rejected_at") @db.Timestamptz(6)
+  confirmedAt      DateTime?     @map("confirmed_at") @db.Timestamptz(6)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  creator    Profile        @relation("RequestCreator", fields: [createdBy], references: [id])
+  clusterRef Cluster?       @relation("ClusterRequests", fields: [clusterId], references: [id])
+  events     RequestEvent[]
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([createdBy, createdAt(sort: Desc)])
+  @@map("requests")
+}
+
+model RequestEvent {
+  id            BigInt   @id @default(autoincrement())
+  requestId     String   @map("request_id") @db.Uuid
+  eventType     String   @map("event_type")
+  actorId       String?  @map("actor_id") @db.Uuid
+  fromStatus    RequestStatus? @map("from_status")
+  toStatus      RequestStatus? @map("to_status")
+  metadata      Json     @default("{}")
+  correlationId String   @default(dbgenerated("gen_random_uuid()")) @map("correlation_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  request Request  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  actor   Profile? @relation(fields: [actorId], references: [id])
+
+  @@index([requestId, createdAt(sort: Desc)])
+  @@map("request_events")
+}
+
+model Notification {
+  id         BigInt    @id @default(autoincrement())
+  userId     String?   @map("user_id") @db.Uuid
+  targetRole UserRole? @map("target_role")
+  requestId  String?   @map("request_id") @db.Uuid
+  eventType  String    @map("event_type")
+  title      String
+  body       String
+  readAt     DateTime? @map("read_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  outboxId   String?   @map("outbox_id") @db.Uuid
+
+  user Profile? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([targetRole, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model WorkflowOutbox {
+  id                  String    @id @db.Uuid
+  idempotencyKey      String    @unique @map("idempotency_key")
+  aggregateType       String?   @map("aggregate_type")
+  aggregateId         String?   @map("aggregate_id")
+  eventType           String    @map("event_type")
+  payload             Json
+  status              String    @default("PENDING")
+  attempts            Int       @default(0)
+  maxAttempts         Int       @default(5) @map("max_attempts")
+  availableAt         DateTime  @default(now()) @map("available_at") @db.Timestamptz(6)
+  processingStartedAt DateTime? @map("processing_started_at") @db.Timestamptz(6)
+  lastError           String?   @map("last_error")
+  completedAt         DateTime? @map("completed_at") @db.Timestamptz(6)
+  deadLetteredAt      DateTime? @map("dead_lettered_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, availableAt])
+  @@map("workflow_outbox")
+}
+
+model IdempotencyKey {
+  id             BigInt    @id @default(autoincrement())
+  key            String
+  actorId        String    @map("actor_id")
+  method         String
+  path           String
+  requestHash    String    @map("request_hash")
+  responseStatus Int?      @map("response_status")
+  responseBody   Json?     @map("response_body")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  expiresAt      DateTime? @map("expires_at") @db.Timestamp(6)
+
+  @@unique([actorId, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
