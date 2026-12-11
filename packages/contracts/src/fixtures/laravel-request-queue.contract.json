@@ -1,0 +1,65 @@
+{
+  "source": {
+    "repository": "backend/app/Features/Requests/RequestRepository.php",
+    "readAt": "2026-12-10"
+  },
+  "limit": {
+    "default": 100,
+    "min": 1,
+    "max": 100
+  },
+  "orderSql": "requests.created_at DESC, requests.id DESC",
+  "filters": {
+    "twelveHourWindow": false,
+    "listFilters": false,
+    "dateFrom": true,
+    "dateTo": true,
+    "defaultDates": true
+  },
+  "cursor": {
+    "createdAtLt": true,
+    "idLtOnTie": true,
+    "payloadKeys": [
+      "created_at",
+      "id"
+    ],
+    "base64Url": true
+  },
+  "roleScopes": {
+    "fte_ops": {
+      "statuses": [
+        "PENDING",
+        "REROUTED"
+      ],
+      "driver": "any"
+    },
+    "fte_mm": {
+      "statuses": [
+        "REQUESTED"
+      ],
+      "driver": "any"
+    },
+    "doc_officer": {
+      "statuses": [
+        "DOCKING"
+      ],
+      "driver": "blank"
+    },
+    "ops_pic": {
+      "statuses": [
+        "DOCKING"
+      ],
+      "driver": "assigned",
+      "orStatuses": [
+        "DOCKED"
+      ]
+    }
+  },
+  "scopeSql": {
+    "fte_ops": "(requests.status::text IN ('PENDING', 'REROUTED'))",
+    "fte_mm": "(requests.status::text = 'REQUESTED')",
+    "doc_officer": "(requests.status::text = 'DOCKING' AND (requests.driver_id IS NULL OR requests.driver_id = ''))",
+    "ops_pic": "(requests.status::text = 'DOCKING' AND requests.driver_id IS NOT NULL AND requests.driver_id <> '') OR requests.status::text = 'DOCKED'"
+  },
+  "unknownRoleSeesNothing": true
+}

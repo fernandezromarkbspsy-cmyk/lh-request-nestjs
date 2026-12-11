@@ -44,6 +44,7 @@ policy twice: once in PHP (`RequestWorkflowPolicy`) and once in TypeScript
 | Request workflow | create, edit, approve, reject-ops, reject-mm, cancel, assign-truck, mark-docked, reassign-driver, update-linehaul-trip, bulk-approve |
 | Reads | `requests`, `requests/queue`, `requests/status-counts`, `requests/summary`, `requests/:id`, `requests/:id/events` |
 | List contract | Same order as Laravel (status rank, `created_at` DESC, `id` DESC), same sort columns, same 33-column search, tested against a copy of the Laravel contract |
+| Queue contract | Same role scopes, no 12 hour window, business-date window, `(created_at, id)` keyset cursor, tested on PostgreSQL |
 | Other modules | notifications, clusters, cluster mappings, KPI, intraday dispatch, users, admin views |
 | Idempotency | `Idempotency-Key` interceptor backed by `idempotency_keys` |
 | Outbox | writes `workflow_outbox` rows inside the request transaction |

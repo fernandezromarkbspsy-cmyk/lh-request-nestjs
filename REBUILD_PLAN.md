@@ -119,6 +119,11 @@ Rules for every phase:
 4. Port the reads: `GET /requests`, `/requests/queue` (opaque cursor on
    `(created_at, id)`), `/requests/status-counts`, `/requests/summary`,
    `/requests/{id}`, `/requests/{id}/events`.
+   The queue contract lives in `packages/contracts/src/request-queue.ts`:
+   role scopes, `created_at DESC, id DESC`, limit 1..100, and no 12 hour window
+   or search. `tools/laravel-queue-parity.mjs` reads it from the Laravel source
+   and the test fails when the two drift:
+   `node tools/laravel-queue-parity.mjs > packages/contracts/src/fixtures/laravel-request-queue.contract.json`.
 5. Keep response shapes byte-compatible. Use the old app as the reference with
    a contract test: record real responses as fixtures, assert the new API
    returns the same JSON.

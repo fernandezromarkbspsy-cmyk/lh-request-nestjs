@@ -8,8 +8,11 @@ import {
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import {
+  QUEUE_ORDER_SQL,
   REQUEST_STATUSES,
   buildListOrderSql,
+  clampQueueLimit,
+  encodeQueueCursor,
   evaluateWorkflow,
   nextActionRole,
   type ActionBody,
@@ -23,8 +26,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { Actor } from '../common/actor';
 import { OutboxService } from '../outbox/outbox.service';
 import { buildListFilterSql, listPageSize, statusesFor } from './list-sql';
-
-const TWELVE_HOURS_MS = 12 * 3_600_000;
+import { buildQueueFilterSql } from './queue-sql';
 
 @Injectable()
 export class RequestsService {
@@ -115,31 +117,42 @@ export class RequestsService {
     };
   }
 
-  /** Bounded, role-scoped action queue with an opaque (created_at, id) cursor. */
+  /**
+   * Bounded, role-scoped action queue with an opaque (created_at, id) cursor.
+   * The role scope, the order and the cursor follow `RequestRepository::queue()`.
+   */
   async queue(actor: Actor, query: ListQuery) {
-    const limit = Math.min(query.limit ?? 100, 100);
-    const where: Prisma.RequestWhereInput = { AND: [this.roleScope(actor)] };
-    if (query.cursor) {
-      const { createdAt, id } = decodeCursor(query.cursor);
-      where.AND = [
-        ...(where.AND as Prisma.RequestWhereInput[]),
-        {
-          OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }],
-        },
-      ];
-    }
-    const rows = await this.prisma.request.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit + 1,
+    const limit = clampQueueLimit(query.limit);
+    const filters = buildQueueFilterSql({
+      role: actor.effectiveRole,
+      dateFrom: query.date_from,
+      dateTo: query.date_to,
+      cursor: query.cursor,
     });
-    const hasMore = rows.length > limit;
-    const data = rows.slice(0, limit).map((row) => this.forActor(actor, row));
-    const last = data.at(-1);
+    const idRows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      `SELECT requests.id FROM requests WHERE ${filters.sql} ORDER BY ${QUEUE_ORDER_SQL} ` +
+        `LIMIT $${filters.params.length + 1}`,
+      ...filters.params,
+      limit + 1,
+    );
+
+    const hasMore = idRows.length > limit;
+    const pageIds = idRows.slice(0, limit).map((row) => row.id);
+    const rows = pageIds.length
+      ? await this.prisma.request.findMany({ where: { id: { in: pageIds } } })
+      : [];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const data = pageIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [this.forActor(actor, row)] : [];
+    });
+    const last = byId.get(pageIds.at(-1) ?? '');
+
     return {
       data,
       has_more: hasMore,
-      next_cursor: hasMore && last ? encodeCursor(new Date(last.created_at), last.id) : null,
+      next_cursor:
+        hasMore && last ? encodeQueueCursor(last.createdAt.toISOString(), last.id) : null,
       limit,
     };
   }
@@ -601,32 +614,6 @@ export class RequestsService {
     return tx.request.findUniqueOrThrow({ where: { id } });
   }
 
-  private roleScope(actor: Actor): Prisma.RequestWhereInput {
-    const fresh = { createdAt: { gte: new Date(Date.now() - TWELVE_HOURS_MS) } };
-    switch (actor.effectiveRole) {
-      case 'fte_ops':
-        return { ...fresh, status: { in: ['PENDING', 'REROUTED'] } };
-      case 'fte_mm':
-        return { ...fresh, status: 'REQUESTED' };
-      case 'doc_officer':
-        return {
-          ...fresh,
-          status: 'DOCKING',
-          OR: [{ driverId: null }, { driverId: '' }],
-        };
-      case 'ops_pic':
-        return {
-          ...fresh,
-          OR: [
-            { status: 'DOCKED' },
-            { status: 'DOCKING', AND: [{ driverId: { not: null } }, { driverId: { not: '' } }] },
-          ],
-        };
-      default:
-        return { ...fresh, id: '00000000-0000-0000-0000-000000000000' };
-    }
-  }
-
   private assertVisible(actor: Actor, row: { createdBy: string }): void {
     const role = actor.effectiveRole;
     if (role === 'ops_pic' || role === 'fte_ops' || role === 'fte_mm' || role === 'doc_officer') {
@@ -749,20 +736,3 @@ function toPrismaTruckSize(value: string) {
   return (map[value] ?? value) as never;
 }
 
-function encodeCursor(createdAt: Date, id: string): string {
-  return Buffer.from(JSON.stringify({ created_at: createdAt.toISOString(), id }))
-    .toString('base64url');
-}
-
-function decodeCursor(cursor: string): { createdAt: Date; id: string } {
-  try {
-    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-    if (typeof parsed.created_at !== 'string' || typeof parsed.id !== 'string') throw new Error();
-    return { createdAt: new Date(parsed.created_at), id: parsed.id };
-  } catch {
-    throw new UnprocessableEntityException({
-      message: 'The queue cursor is invalid.',
-      errors: { cursor: ['The queue cursor is invalid.'] },
-    });
-  }
-}
