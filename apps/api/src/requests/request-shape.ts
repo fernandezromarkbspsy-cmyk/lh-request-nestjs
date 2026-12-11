@@ -58,6 +58,9 @@ export interface RequestRowShape {
   cancellationRemarks: string | null;
   obFteName?: string | null;
   createdByName?: string | null;
+  /** Latest `TRUCK_ASSIGNED` / `TRUCK_DOCKED` event time, from the event log. */
+  provideTimeEventAt?: Date | null;
+  dockedTimeEventAt?: Date | null;
 }
 
 export interface RequestEventRowShape {
@@ -92,10 +95,12 @@ export function serializeRequest(
     truck_size: TRUCK_SIZE_OUT[row.truckSize] ?? row.truckSize,
     truck_type: row.truckType,
     plate_number: row.plateNumber,
-    provide_time: iso(row.provideTime),
+    // `forActor()` replaces the stored time with the milestone event time and
+    // drops the `_event_at` keys, so the wire shape keeps the same keys.
+    provide_time: iso(row.provideTimeEventAt ?? row.provideTime),
     linehaul_trip_no: row.linehaulTripNo,
     linehaul_trip_at: iso(row.linehaulTripAt),
-    docked_time: iso(row.dockedTime),
+    docked_time: iso(row.dockedTimeEventAt ?? row.dockedTime),
     status: row.status,
     rejection_remarks: row.rejectionRemarks,
     driver_id: row.driverId,

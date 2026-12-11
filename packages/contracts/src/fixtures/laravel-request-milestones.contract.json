@@ -1,0 +1,37 @@
+{
+  "source": {
+    "repository": "backend/app/Features/Requests/RequestRepository.php",
+    "readAt": "2026-12-11"
+  },
+  "events": [
+    {
+      "eventType": "TRUCK_ASSIGNED",
+      "column": "provide_time"
+    },
+    {
+      "eventType": "TRUCK_DOCKED",
+      "column": "docked_time"
+    }
+  ],
+  "aliasSuffix": "event_at",
+  "orderBy": [
+    "created_at DESC",
+    "id DESC"
+  ],
+  "limit": 1,
+  "precedence": [
+    {
+      "column": "provide_time",
+      "eventFirst": true
+    },
+    {
+      "column": "docked_time",
+      "eventFirst": true
+    }
+  ],
+  "hiddenKeys": [
+    "docked_time_event_at",
+    "provide_time_event_at"
+  ],
+  "appliedBy": "withWorkflowActors"
+}

@@ -34,6 +34,7 @@ import {
   profileIdsFor,
   type NameableRow,
 } from './request-names';
+import { attachMilestoneTimes, buildMilestoneSql } from './request-milestones';
 
 @Injectable()
 export class RequestsService {
@@ -85,7 +86,7 @@ export class RequestsService {
       const row = byId.get(id);
       return row ? [row] : [];
     });
-    const named = await this.withNames(ordered);
+    const named = await this.decorate(ordered);
 
     return {
       data: named.map((row) => this.forActor(actor, row)),
@@ -155,7 +156,7 @@ export class RequestsService {
       const row = byId.get(id);
       return row ? [row] : [];
     });
-    const data = (await this.withNames(ordered)).map((row) => this.forActor(actor, row));
+    const data = (await this.decorate(ordered)).map((row) => this.forActor(actor, row));
     const last = byId.get(pageIds.at(-1) ?? '');
 
     return {
@@ -692,8 +693,31 @@ export class RequestsService {
     return attachProfileNames(rows, names);
   }
 
-  private async named<T extends NameableRow>(row: T) {
-    return (await this.withNames([row]))[0];
+  /**
+   * `provide_time` and `docked_time` come from the latest TRUCK_ASSIGNED and
+   * TRUCK_DOCKED events, as `RequestRepository::withWorkflowActors()` does.
+   */
+  private async withMilestones<T extends { id: string }>(rows: T[]) {
+    const lookup = buildMilestoneSql(rows.map((row) => row.id));
+    if (!lookup) return attachMilestoneTimes(rows, []);
+
+    const latest = await this.prisma.$queryRawUnsafe<
+      Array<{ request_id: string; event_type: string; created_at: Date }>
+    >(lookup.sql, ...lookup.params);
+    return attachMilestoneTimes(rows, latest);
+  }
+
+  /** Names and milestone times for a page, with one query each. */
+  private async decorate<T extends NameableRow & { id: string }>(rows: T[]) {
+    const [named, milestones] = await Promise.all([
+      this.withNames(rows),
+      this.withMilestones(rows),
+    ]);
+    return named.map((row, index) => ({ ...row, ...milestones[index] }));
+  }
+
+  private async named<T extends NameableRow & { id: string }>(row: T) {
+    return (await this.decorate([row]))[0];
   }
 
   /**
