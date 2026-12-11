@@ -201,12 +201,30 @@ export class OutboxWorkerModule implements OnModuleInit, OnModuleDestroy {
         if (requestId === '') {
           throw new UnrecoverableError('SeaTalk payload is missing request_id.');
         }
-        // Classified failure when SeaTalk is not configured.
-        if (!process.env.SEATALK_APP_ID || !process.env.SEATALK_APP_SECRET) {
+        const appId = process.env.SEATALK_APP_ID ?? '';
+        const appSecret = process.env.SEATALK_APP_SECRET ?? '';
+        const baseUrl = process.env.SEATALK_APPROVAL_BASE_URL ?? '';
+        const tokenUrl = process.env.SEATALK_TOKEN_URL ?? '';
+        const createPath = process.env.SEATALK_APPROVAL_CREATE_PATH ?? '';
+        if (!appId || !appSecret || !baseUrl || !tokenUrl) {
           throw new UnrecoverableError('SeaTalk is not configured.');
         }
-        // TODO: port SeaTalkClient call here (provision/sync).
-        this.logger.log(`SeaTalk handler ran for ${requestId} (${eventType}).`);
+        const { SeaTalkTokenProvider, SeaTalkClient } = await import('../integrations/seatalk/seatalk-client');
+        const tokens = new SeaTalkTokenProvider(appId, appSecret, tokenUrl);
+        const client = new SeaTalkClient(tokens, baseUrl);
+        if (eventType === 'seatalk.provision') {
+          if (!createPath) {
+            throw new UnrecoverableError('SeaTalk create approval-item endpoint is not configured.');
+          }
+          await client.request('POST', createPath, { item_id: `req_${requestId.replace(/-/g, '').slice(0, 26)}` });
+        } else {
+          const detailPath = process.env.SEATALK_APPROVAL_DETAIL_PATH ?? '';
+          if (!detailPath) {
+            throw new UnrecoverableError('SeaTalk get approval-item endpoint is not configured.');
+          }
+          await client.request('GET', detailPath, { item_id: `req_${requestId.replace(/-/g, '').slice(0, 26)}` });
+        }
+        this.logger.log(`SeaTalk handler completed for ${requestId} (${eventType}).`);
         return;
       }
 
@@ -216,11 +234,39 @@ export class OutboxWorkerModule implements OnModuleInit, OnModuleDestroy {
         if (requestId === '') {
           throw new UnrecoverableError('Google Sheets payload is missing request_id.');
         }
-        if (!process.env.GOOGLE_SHEETS_TRIGGER_SECRET) {
+        const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID ?? '';
+        const sheetName = process.env.GOOGLE_SHEETS_SHEET_NAME ?? '';
+        const credentialsJson = process.env.GOOGLE_SHEETS_CREDENTIALS_JSON ?? '';
+        const credentialsPath = process.env.GOOGLE_SHEETS_CREDENTIALS_PATH ?? '';
+        let creds = credentialsJson;
+        if (!creds && credentialsPath) {
+          try {
+            const fs = await import('node:fs');
+            creds = fs.readFileSync(credentialsPath, 'utf8');
+          } catch {
+            creds = '';
+          }
+        }
+        if (!spreadsheetId || !sheetName || !creds) {
           throw new UnrecoverableError('Google Sheets is not configured.');
         }
-        // TODO: port GoogleSheetsRequestSync call here.
-        this.logger.log(`Google Sheets sync ran for ${requestId}.`);
+
+        const request = await this.prisma.request.findUnique({ where: { id: requestId } });
+        if (!request) {
+          throw new UnrecoverableError('Request not found.');
+        }
+
+        const { GoogleSheetsClient } = await import('../integrations/google-sheets/google-sheets-client');
+        const client = new GoogleSheetsClient({ credentialsJson: creds, spreadsheetId, sheetName });
+        await client.appendRow([
+          request.requestTimestamp?.toISOString?.() ?? '',
+          request.cluster ?? '',
+          request.region ?? '',
+          request.dockNo ?? '',
+          request.backlogs ?? '',
+          request.status ?? '',
+        ]);
+        this.logger.log(`Google Sheets sync completed for ${requestId}.`);
         return;
       }
       case 'seatalk.sync':
