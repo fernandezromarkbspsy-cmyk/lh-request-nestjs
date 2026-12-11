@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   evaluateWorkflow,
   REQUEST_STATUSES,
@@ -41,11 +41,56 @@ interface CountsResponse {
 const ACTION_LABELS: Record<string, string> = {
   approve: 'Approve',
   'reject-ops': 'Reject',
+  'reject-mm': 'Reject',
   'cancel': 'Cancel',
   'assign-truck': 'Assign truck',
   'mark-docked': 'Mark docked',
   'reassign-driver': 'Reassign driver',
+  'update-linehaul-trip': 'Update trip',
 };
+
+/** The one action a row offers in the table. The rest stay in the panel. */
+const PRIMARY_ACTIONS: WorkflowAction[] = [
+  'approve',
+  'assign-truck',
+  'mark-docked',
+  'reassign-driver',
+  'update-linehaul-trip',
+];
+
+const NEXT_ACTION_ORDER: WorkflowAction[] = [
+  ...PRIMARY_ACTIONS,
+  'reject-ops',
+  'reject-mm',
+  'cancel',
+];
+
+/** Fixed status order and one colour per status, on every screen. */
+const STATUS_STYLES: Record<string, string> = {
+  PENDING: 'bg-amber-50 text-amber-700 ring-amber-200',
+  REQUESTED: 'bg-brand-50 text-brand-700 ring-brand-100',
+  ASSIGNED: 'bg-brand-50 text-brand-700 ring-brand-100',
+  DOCKING: 'bg-violet-50 text-violet-700 ring-violet-200',
+  DOCKED: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+  REROUTED: 'bg-amber-50 text-amber-700 ring-amber-200',
+  REJECTED: 'bg-rose-50 text-rose-700 ring-rose-200',
+  CANCELLED: 'bg-ink-100 text-ink-600 ring-ink-100',
+};
+
+const ORDERED_STATUSES: RequestStatus[] = [...REQUEST_STATUSES].sort(
+  (left, right) => statusRank(left) - statusRank(right),
+);
+
+/** Display order of the stored statuses, so chips never move between rows. */
+function statusRank(status: string): number {
+  const order = ['PENDING', 'REQUESTED', 'ASSIGNED', 'DOCKING', 'DOCKED', 'REROUTED', 'REJECTED', 'CANCELLED'];
+  const index = order.indexOf(status);
+  return index === -1 ? order.length : index;
+}
+
+function chipClass(status: string): string {
+  return STATUS_STYLES[status] ?? 'bg-ink-100 text-ink-600 ring-ink-100';
+}
 
 export function RequestsPage({
   title,
@@ -63,6 +108,7 @@ export function RequestsPage({
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<RequestStatus | 'ALL'>('ALL');
   const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<RequestRow | null>(null);
   const [dialog, setDialog] = useState<{ action: WorkflowAction; row: RequestRow } | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -100,6 +146,7 @@ export function RequestsPage({
     onSuccess: async () => {
       setDialog(null);
       setForm({});
+      setSelected(null);
       setNotice('Saved.');
       await queryClient.invalidateQueries({ queryKey: ['requests'] });
       setTimeout(() => setNotice(null), 2500);
@@ -108,6 +155,15 @@ export function RequestsPage({
       setNotice(error instanceof ApiError ? error.message : 'The action failed.');
     },
   });
+
+  useEffect(() => {
+    if (!selected) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelected(null);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [selected]);
 
   function can(action: WorkflowAction, row: RequestRow) {
     if (!actions.includes(action)) return false;
@@ -126,6 +182,20 @@ export function RequestsPage({
       hasDriverId: true,
       hasTripNumber: true,
     }).allowed;
+  }
+
+  function allowedFor(row: RequestRow): WorkflowAction[] {
+    return actions.filter((action) => can(action, row));
+  }
+
+  function nextActionFor(row: RequestRow): WorkflowAction | null {
+    const allowed = allowedFor(row);
+    return PRIMARY_ACTIONS.find((action) => allowed.includes(action)) ?? null;
+  }
+
+  function start(action: WorkflowAction, row: RequestRow) {
+    setDialog({ action, row });
+    setForm({});
   }
 
   function fieldsFor(action: WorkflowAction): Array<{ name: string; label: string }> {
@@ -147,108 +217,237 @@ export function RequestsPage({
     }
   }
 
-  const tabs: Array<RequestStatus | 'ALL'> = ['ALL', ...REQUEST_STATUSES];
+  const rows = list.data?.data ?? [];
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold">{title}</h1>
-        <p className="text-sm text-ink-600">{description}</p>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold">{title}</h1>
+          <p className="text-sm text-ink-600">{description}</p>
+        </div>
+        <p className="text-xs text-ink-600">
+          {list.data ? `${list.data.meta.total} requests` : 'Loading...'}
+        </p>
       </div>
 
       <div className="surface overflow-hidden">
-        <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 p-3">
+        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-ink-100 bg-white p-2.5">
+          <label className="sr-only" htmlFor="request-search">
+            Search requests
+          </label>
           <input
+            id="request-search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="Search cluster, dock, plate, trip"
-            className="rounded-lg border border-ink-100 px-3 py-1.5 text-sm"
+            className="w-64 rounded-lg border border-ink-100 px-3 py-1.5 text-sm outline-none focus:border-brand-500"
           />
-          <div className="flex flex-wrap gap-1">
-            {tabs.map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setStatus(tab)}
-                className={`rounded-full px-2.5 py-1 text-xs ${
-                  status === tab ? 'bg-brand-600 text-white' : 'bg-ink-100 text-ink-600'
-                }`}
-              >
-                {tab === 'ALL' ? 'All' : tab}
-                {tab !== 'ALL' && counts.data ? ` (${counts.data.by_status[tab] ?? 0})` : ''}
-              </button>
-            ))}
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by status">
+            {['ALL', ...ORDERED_STATUSES].map((tab) => {
+              const active = status === tab;
+              const count = tab === 'ALL' ? counts.data?.total : counts.data?.by_status[tab] ?? 0;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setStatus(tab as RequestStatus | 'ALL')}
+                  aria-pressed={active}
+                  className={`rounded-full px-2.5 py-1 text-xs ring-1 ${
+                    active
+                      ? 'bg-brand-600 text-white ring-brand-600'
+                      : `${tab === 'ALL' ? 'bg-white text-ink-600 ring-ink-100' : chipClass(tab)} hover:bg-brand-50`
+                  }`}
+                >
+                  {tab === 'ALL' ? 'All' : tab}
+                  {counts.data ? ` ${count}` : ''}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {notice ? <p className="border-b border-ink-100 bg-brand-50 px-3 py-2 text-sm">{notice}</p> : null}
+        {notice ? (
+          <p role="status" className="border-b border-ink-100 bg-brand-50 px-3 py-2 text-sm">
+            {notice}
+          </p>
+        ) : null}
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-ink-100/40 text-xs uppercase text-ink-600">
-              <tr>
-                <th className="px-3 py-2">Cluster</th>
-                <th className="px-3 py-2">Dock</th>
-                <th className="px-3 py-2">Truck</th>
-                <th className="px-3 py-2">Plate / Trip</th>
-                <th className="px-3 py-2">Driver</th>
-                <th className="px-3 py-2">Status</th>
-                <th className="px-3 py-2">Actions</th>
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead className="text-[11px] uppercase tracking-wide text-ink-600">
+              <tr className="border-b border-ink-100">
+                <th className="px-3 py-1.5 font-medium">Cluster</th>
+                <th className="px-3 py-1.5 font-medium">Dock</th>
+                <th className="px-3 py-1.5 font-medium">Truck</th>
+                <th className="px-3 py-1.5 font-medium">Plate / Trip</th>
+                <th className="px-3 py-1.5 font-medium">Driver</th>
+                <th className="px-3 py-1.5 font-medium">Status</th>
+                <th className="px-3 py-1.5 text-right font-medium">Next action</th>
               </tr>
             </thead>
             <tbody>
-              {(list.data?.data ?? []).map((row) => (
-                <tr key={row.id} className="border-t border-ink-100">
-                  <td className="px-3 py-2">
-                    <p className="font-medium">{row.cluster}</p>
-                    <p className="text-xs text-ink-600">{row.region}</p>
-                  </td>
-                  <td className="px-3 py-2">{row.dock_no}</td>
-                  <td className="px-3 py-2">
-                    {row.truck_size} / {row.truck_type}
-                  </td>
-                  <td className="px-3 py-2">{row.plate_number ?? row.linehaul_trip_no ?? '-'}</td>
-                  <td className="px-3 py-2">{row.driver_id ?? '-'}</td>
-                  <td className="px-3 py-2">
-                    <span className="rounded-full bg-ink-100 px-2 py-0.5 text-xs">
-                      {row.display_status ?? row.status}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2">
-                    <div className="flex flex-wrap gap-1">
-                      {actions
-                        .filter((action) => can(action, row))
-                        .map((action) => (
-                          <button
-                            key={action}
-                            type="button"
-                            onClick={() => {
-                              setDialog({ action, row });
-                              setForm({});
-                            }}
-                            className="rounded-md border border-ink-100 px-2 py-1 text-xs hover:bg-ink-100/60"
-                          >
-                            {ACTION_LABELS[action] ?? action}
-                          </button>
-                        ))}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {rows.map((row) => {
+                const isSelected = selected?.id === row.id;
+                const next = nextActionFor(row);
+                return (
+                  <tr
+                    key={row.id}
+                    onClick={() => setSelected(row)}
+                    className={`cursor-pointer border-b border-ink-100/70 transition-colors ${
+                      isSelected ? 'bg-brand-50' : 'hover:bg-brand-50/40'
+                    }`}
+                  >
+                    <td className="px-3 py-1.5">
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setSelected(row);
+                        }}
+                        className="text-left font-medium hover:text-brand-700"
+                      >
+                        {row.cluster}
+                      </button>
+                      <p className="text-[11px] text-ink-600">{row.region}</p>
+                    </td>
+                    <td className="px-3 py-1.5">{row.dock_no}</td>
+                    <td className="px-3 py-1.5">
+                      {row.truck_size}
+                      <span className="text-ink-600"> / {row.truck_type}</span>
+                    </td>
+                    <td className="px-3 py-1.5">{row.plate_number ?? row.linehaul_trip_no ?? '-'}</td>
+                    <td className="px-3 py-1.5">{row.driver_id ?? '-'}</td>
+                    <td className="px-3 py-1.5">
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ${chipClass(
+                          row.display_status ?? row.status,
+                        )}`}
+                      >
+                        {row.display_status ?? row.status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-1.5 text-right">
+                      {next ? (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            start(next, row);
+                          }}
+                          className="rounded-md border border-brand-500 px-2 py-1 text-[12px] font-medium text-brand-700 hover:bg-brand-50"
+                        >
+                          {ACTION_LABELS[next] ?? next}
+                        </button>
+                      ) : (
+                        <span className="text-xs text-ink-600">-</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
 
-        {list.isLoading ? <p className="p-4 text-sm text-ink-600">Loading requests...</p> : null}
         {list.isError ? (
           <p className="p-4 text-sm text-red-600">
             {list.error instanceof ApiError ? list.error.message : 'Could not load requests.'}
           </p>
         ) : null}
-        {!list.isLoading && (list.data?.data.length ?? 0) === 0 ? (
+        {!list.isLoading && rows.length === 0 ? (
           <p className="p-4 text-sm text-ink-600">No requests match these filters.</p>
         ) : null}
       </div>
+
+      {selected ? (
+        <div className="fixed inset-0 z-40 flex justify-end">
+          <button
+            type="button"
+            aria-label="Close details"
+            onClick={() => setSelected(null)}
+            className="absolute inset-0 bg-ink-900/30"
+          />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Request ${selected.cluster}`}
+            className="relative flex h-full w-full max-w-sm flex-col border-l border-ink-100 bg-white shadow-xl"
+          >
+            <header className="flex items-start justify-between gap-3 border-b border-ink-100 p-4">
+              <div>
+                <p className="text-[11px] uppercase tracking-wide text-ink-600">Request</p>
+                <h2 className="text-base font-semibold">{selected.cluster}</h2>
+                <p className="text-xs text-ink-600">
+                  {selected.region} / dock {selected.dock_no}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className="rounded-md px-2 py-1 text-sm text-ink-600 hover:bg-ink-100"
+              >
+                Close
+              </button>
+            </header>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-4">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ${chipClass(
+                    selected.display_status ?? selected.status,
+                  )}`}
+                >
+                  {selected.display_status ?? selected.status}
+                </span>
+                {selected.next_action_role ? (
+                  <span className="text-[11px] text-ink-600">Needs {selected.next_action_role}</span>
+                ) : null}
+              </div>
+
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                {[
+                  ['Truck', `${selected.truck_size} / ${selected.truck_type}`],
+                  ['Plate', selected.plate_number ?? '-'],
+                  ['Trip', selected.linehaul_trip_no ?? '-'],
+                  ['Driver', selected.driver_id ?? '-'],
+                  ['Approval', selected.approval_status ?? '-'],
+                  ['Requested', new Date(selected.created_at).toLocaleString()],
+                ].map(([label, value]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="text-[11px] uppercase tracking-wide text-ink-600">{label}</dt>
+                    <dd className="truncate">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+
+              <div className="space-y-2 border-t border-ink-100 pt-4">
+                <p className="text-[11px] uppercase tracking-wide text-ink-600">Actions</p>
+                {allowedFor(selected).length === 0 ? (
+                  <p className="text-sm text-ink-600">No action is available for your role.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {allowedFor(selected).map((action, index) => (
+                      <button
+                        key={action}
+                        type="button"
+                        onClick={() => start(action, selected)}
+                        className={
+                          index === 0
+                            ? 'rounded-lg bg-brand-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-700'
+                            : 'rounded-lg border border-ink-100 px-3 py-1.5 text-sm text-ink-600 hover:bg-ink-100/60'
+                        }
+                      >
+                        {ACTION_LABELS[action] ?? action}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </aside>
+        </div>
+      ) : null}
 
       {dialog ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/40 p-4">
