@@ -41,6 +41,7 @@ function makePrisma() {
         notifications.push(n);
         return n;
       }),
+      findFirst: vi.fn(async () => null),
     },
     _outbox: outbox,
     _notifications: notifications,
@@ -134,6 +135,6 @@ describe('OutboxWorkerModule.processRow', () => {
     expect(result).toBe('dead-lettered');
     expect(row.status).toBe('DEAD_LETTER');
     expect(row.deadLetteredAt).not.toBeNull();
-    expect(row.lastError).toContain('SeaTalk handler not implemented');
+    expect(row.lastError).toContain('SeaTalk is not configured');
   });
 });

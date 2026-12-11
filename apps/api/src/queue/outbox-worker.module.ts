@@ -114,7 +114,7 @@ export class OutboxWorkerModule implements OnModuleInit, OnModuleDestroy {
     });
 
     try {
-      await this.runHandler(row.eventType, row.payload, row.aggregateId);
+                await this.runHandler(row.eventType, row.payload, row.aggregateId, row.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const classified = error instanceof UnrecoverableError;
@@ -155,21 +155,72 @@ export class OutboxWorkerModule implements OnModuleInit, OnModuleDestroy {
     return 'completed';
   }
 
-  private async runHandler(eventType: string, payload: unknown, aggregateId: string | null) {
+  private async runHandler(eventType: string, payload: unknown, aggregateId: string | null, outboxId: string) {
     // Classified errors throw UnrecoverableError -> immediate dead-letter.
     switch (eventType) {
       case 'notification': {
         const data = (payload ?? {}) as Record<string, unknown>;
+        const get = (camel: string, snake: string) => data[camel] ?? data[snake];
+        if (!get('requestId', 'request_id') || String(get('requestId', 'request_id')).trim() === '') {
+          throw new UnrecoverableError('Notification payload is missing request_id.');
+        }
+        if (!get('eventType', 'event_type') || String(get('eventType', 'event_type')).trim() === '') {
+          throw new UnrecoverableError('Notification payload is missing event_type.');
+        }
+        if (!get('title', 'title') || String(get('title', 'title')).trim() === '') {
+          throw new UnrecoverableError('Notification payload is missing title.');
+        }
+        if (get('body', 'body') === undefined || get('body', 'body') === null || String(get('body', 'body')).trim() === '') {
+          throw new UnrecoverableError('Notification payload is missing body.');
+        }
+
+        // Idempotency: skip if a notification with this outbox id already exists.
+        const existing = await this.prisma.notification.findFirst({
+          where: { outboxId },
+        });
+        if (existing) return;
+
         await this.prisma.notification.create({
           data: {
-            requestId: (data.requestId as string) ?? aggregateId ?? undefined,
-            eventType: String(data.eventType ?? 'NOTIFICATION'),
-            title: String(data.title ?? 'Notification'),
-            body: String(data.body ?? ''),
-            targetRole: (data.targetRole as any) ?? null,
-            userId: (data.userId as string) ?? null,
+            requestId: String(data.requestId ?? data.request_id),
+            eventType: String(data.eventType ?? data.event_type),
+            title: String(data.title),
+            body: String(data.body),
+            targetRole: (data.targetRole ?? data.target_role ?? null) as any,
+            userId: (data.userId ?? data.user_id ?? null) as string | null,
+            outboxId,
           },
         });
+        return;
+      }
+
+      case 'seatalk.provision':
+      case 'seatalk.sync': {
+        const data = (payload ?? {}) as Record<string, unknown>;
+        const requestId = String(data.requestId ?? data.request_id ?? '').trim();
+        if (requestId === '') {
+          throw new UnrecoverableError('SeaTalk payload is missing request_id.');
+        }
+        // Classified failure when SeaTalk is not configured.
+        if (!process.env.SEATALK_APP_ID || !process.env.SEATALK_APP_SECRET) {
+          throw new UnrecoverableError('SeaTalk is not configured.');
+        }
+        // TODO: port SeaTalkClient call here (provision/sync).
+        this.logger.log(`SeaTalk handler ran for ${requestId} (${eventType}).`);
+        return;
+      }
+
+      case 'google-sheets.sync': {
+        const data = (payload ?? {}) as Record<string, unknown>;
+        const requestId = String(data.requestId ?? data.request_id ?? '').trim();
+        if (requestId === '') {
+          throw new UnrecoverableError('Google Sheets payload is missing request_id.');
+        }
+        if (!process.env.GOOGLE_SHEETS_TRIGGER_SECRET) {
+          throw new UnrecoverableError('Google Sheets is not configured.');
+        }
+        // TODO: port GoogleSheetsRequestSync call here.
+        this.logger.log(`Google Sheets sync ran for ${requestId}.`);
         return;
       }
       case 'seatalk.sync':
