@@ -13,7 +13,7 @@ interface Summary {
 interface QueueRow {
   id: string;
   cluster: string;
-  dockNo: string;
+  dock_no: string;
   status: string;
   display_status?: string;
   next_action_role?: string | null;
@@ -72,7 +72,7 @@ export default async function DashboardPage() {
               {(queue?.data ?? []).map((row) => (
                 <tr key={row.id} className="border-t border-ink-100">
                   <td className="py-2">{row.cluster}</td>
-                  <td className="py-2">{row.dockNo}</td>
+                  <td className="py-2">{row.dock_no}</td>
                   <td className="py-2">{row.display_status ?? row.status}</td>
                   <td className="py-2">{row.next_action_role ?? '-'}</td>
                 </tr>

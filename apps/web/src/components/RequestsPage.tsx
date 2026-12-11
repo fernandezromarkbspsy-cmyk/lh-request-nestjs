@@ -15,15 +15,15 @@ interface RequestRow {
   id: string;
   cluster: string;
   region: string;
-  dockNo: string;
-  truckSize: string;
-  truckType: string;
-  plateNumber: string | null;
-  linehaulTripNo: string | null;
-  driverId: string | null;
+  dock_no: string;
+  truck_size: string;
+  truck_type: string;
+  plate_number: string | null;
+  linehaul_trip_no: string | null;
+  driver_id: string | null;
   status: RequestStatus;
-  approvalStatus: string | null;
-  createdAt: string;
+  approval_status: string | null;
+  created_at: string;
   display_status?: string;
   next_action_role?: string | null;
 }
@@ -116,8 +116,8 @@ export function RequestsPage({
       actorId: 'current',
       ownerId: row.id,
       status: row.status,
-      driverId: row.driverId,
-      approvalStatus: row.approvalStatus,
+      driverId: row.driver_id,
+      approvalStatus: row.approval_status,
       rejectionReturnRole: null,
       hasEditRemarks: true,
       hasRejectionRemarks: true,
@@ -203,12 +203,12 @@ export function RequestsPage({
                     <p className="font-medium">{row.cluster}</p>
                     <p className="text-xs text-ink-600">{row.region}</p>
                   </td>
-                  <td className="px-3 py-2">{row.dockNo}</td>
+                  <td className="px-3 py-2">{row.dock_no}</td>
                   <td className="px-3 py-2">
-                    {row.truckSize} / {row.truckType}
+                    {row.truck_size} / {row.truck_type}
                   </td>
-                  <td className="px-3 py-2">{row.plateNumber ?? row.linehaulTripNo ?? '-'}</td>
-                  <td className="px-3 py-2">{row.driverId ?? '-'}</td>
+                  <td className="px-3 py-2">{row.plate_number ?? row.linehaul_trip_no ?? '-'}</td>
+                  <td className="px-3 py-2">{row.driver_id ?? '-'}</td>
                   <td className="px-3 py-2">
                     <span className="rounded-full bg-ink-100 px-2 py-0.5 text-xs">
                       {row.display_status ?? row.status}
@@ -263,7 +263,7 @@ export function RequestsPage({
               {ACTION_LABELS[dialog.action] ?? dialog.action}
             </h2>
             <p className="mt-1 text-xs text-ink-600">
-              {dialog.row.cluster} / dock {dialog.row.dockNo}
+              {dialog.row.cluster} / dock {dialog.row.dock_no}
             </p>
             <div className="mt-4 space-y-3">
               {fieldsFor(dialog.action).map((field) => (

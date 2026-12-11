@@ -27,6 +27,13 @@ import type { Actor } from '../common/actor';
 import { OutboxService } from '../outbox/outbox.service';
 import { buildListFilterSql, listPageSize, statusesFor } from './list-sql';
 import { buildQueueFilterSql } from './queue-sql';
+import { serializeRequest, serializeRequestEvent } from './request-shape';
+import {
+  attachProfileNames,
+  buildProfileNameSql,
+  profileIdsFor,
+  type NameableRow,
+} from './request-names';
 
 @Injectable()
 export class RequestsService {
@@ -74,12 +81,14 @@ export class RequestsService {
       : [];
     const byId = new Map(rows.map((row) => [row.id, row]));
     const total = Number(countRows[0]?.count ?? 0);
+    const ordered = ids.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+    const named = await this.withNames(ordered);
 
     return {
-      data: ids.flatMap((id) => {
-        const row = byId.get(id);
-        return row ? [this.forActor(actor, row)] : [];
-      }),
+      data: named.map((row) => this.forActor(actor, row)),
       meta: {
         current_page: query.page,
         per_page: perPage,
@@ -142,10 +151,11 @@ export class RequestsService {
       ? await this.prisma.request.findMany({ where: { id: { in: pageIds } } })
       : [];
     const byId = new Map(rows.map((row) => [row.id, row]));
-    const data = pageIds.flatMap((id) => {
+    const ordered = pageIds.flatMap((id) => {
       const row = byId.get(id);
-      return row ? [this.forActor(actor, row)] : [];
+      return row ? [row] : [];
     });
+    const data = (await this.withNames(ordered)).map((row) => this.forActor(actor, row));
     const last = byId.get(pageIds.at(-1) ?? '');
 
     return {
@@ -161,7 +171,7 @@ export class RequestsService {
     const row = await this.prisma.request.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Request not found');
     this.assertVisible(actor, row);
-    return { data: this.forActor(actor, row) };
+    return { data: this.forActor(actor, await this.named(row)) };
   }
 
   async events(actor: Actor, id: string, limit = 50, cursor?: string) {
@@ -174,7 +184,7 @@ export class RequestsService {
     const hasMore = events.length > limit;
     const page = events.slice(0, limit);
     return {
-      data: page.map((event) => ({ ...event, id: event.id.toString() })),
+      data: page.map((event) => serializeRequestEvent(event)),
       has_more: hasMore,
       next_cursor: hasMore ? page.at(-1)?.id.toString() ?? null : null,
       limit,
@@ -237,7 +247,7 @@ export class RequestsService {
         payload: { requestId: id },
       });
 
-      return { data: this.forActor(actor, request) };
+      return { data: this.forActor(actor, await this.named(request)) };
     });
   }
 
@@ -314,7 +324,7 @@ export class RequestsService {
         payload: { requestId: id },
       });
 
-      return { data: this.forActor(actor, updated) };
+      return { data: this.forActor(actor, await this.named(updated)) };
     });
   }
 
@@ -446,7 +456,7 @@ export class RequestsService {
               },
             },
           });
-          return { data: this.forActor(actor, updated) };
+          return { data: this.forActor(actor, await this.named(updated)) };
         }
 
         case 'create':
@@ -529,7 +539,7 @@ export class RequestsService {
       });
     }
 
-    return { data: this.forActor(actor, updated) };
+    return { data: this.forActor(actor, await this.named(updated)) };
   }
 
   private async assignDriver(
@@ -579,7 +589,7 @@ export class RequestsService {
       aggregateId: request.id,
       payload: { requestId: request.id },
     });
-    return { data: this.forActor(actor, updated) };
+    return { data: this.forActor(actor, await this.named(updated)) };
   }
 
   private async notify(
@@ -663,12 +673,40 @@ export class RequestsService {
     }
   }
 
-  private forActor(actor: Actor, row: Record<string, any>): Record<string, any> {
-    return {
-      ...row,
-      display_status: displayStatus(actor.effectiveRole, row.status),
-      next_action_role: nextActionRole({ status: row.status, driver_id: row.driverId ?? row.driver_id }),
-    };
+  /**
+   * Attach `ob_fte_name` and `created_by_name` in one profiles query, as the
+   * Laravel left joins do.
+   */
+  private async withNames<T extends NameableRow>(rows: T[]) {
+    const lookup = buildProfileNameSql(profileIdsFor(rows));
+    if (!lookup) return attachProfileNames(rows, new Map());
+
+    const found = await this.prisma.$queryRawUnsafe<Array<{ id: string; name: string | null }>>(
+      lookup.sql,
+      ...lookup.params,
+    );
+    const names = new Map<string, string>();
+    for (const profile of found) {
+      if (profile.name !== null) names.set(profile.id, profile.name);
+    }
+    return attachProfileNames(rows, names);
+  }
+
+  private async named<T extends NameableRow>(row: T) {
+    return (await this.withNames([row]))[0];
+  }
+
+  /**
+   * One request in the Laravel wire shape: snake_case keys, `display_status`
+   * and `next_action_role`, as `RequestRepository::forActor()` returns it.
+   */
+  private forActor(actor: Actor, row: Record<string, any>): Record<string, unknown> {
+    return serializeRequest(
+      row as never,
+      actor.effectiveRole,
+      displayStatus(actor.effectiveRole, row.status),
+      nextActionRole({ status: row.status, driver_id: row.driverId ?? row.driver_id ?? null }),
+    );
   }
 }
 
