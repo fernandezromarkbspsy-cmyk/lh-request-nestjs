@@ -61,6 +61,13 @@ export interface RequestRowShape {
   /** Latest `TRUCK_ASSIGNED` / `TRUCK_DOCKED` event time, from the event log. */
   provideTimeEventAt?: Date | null;
   dockedTimeEventAt?: Date | null;
+  /** Workflow actors, from `withWorkflowActors()`: latest event of each type. */
+  fteOpsId?: string | null;
+  fteOpsName?: string | null;
+  mmFteId?: string | null;
+  mmFteName?: string | null;
+  docOfficerId?: string | null;
+  docOfficerName?: string | null;
 }
 
 export interface RequestEventRowShape {
@@ -120,6 +127,14 @@ export function serializeRequest(
     cancellation_remarks: row.cancellationRemarks,
     ob_fte_name: row.obFteName ?? null,
     created_by_name: row.createdByName ?? null,
+    // The actor subqueries are appended after the two names. The id comes from
+    // the latest event of the type; the name comes from that actor's profile.
+    fte_ops_id: row.fteOpsId ?? null,
+    fte_ops_name: row.fteOpsName ?? null,
+    mm_fte_id: row.mmFteId ?? null,
+    mm_fte_name: row.mmFteName ?? null,
+    doc_officer_id: row.docOfficerId ?? null,
+    doc_officer_name: row.docOfficerName ?? null,
     display_status: displayStatus,
     next_action_role: nextActionRole,
   };

@@ -1,0 +1,37 @@
+{
+  "source": {
+    "repository": "backend/app/Features/Requests/RequestRepository.php",
+    "readAt": "2026-12-11"
+  },
+  "actors": [
+    {
+      "prefix": "fte_ops",
+      "eventType": "REQUEST_APPROVED"
+    },
+    {
+      "prefix": "mm_fte",
+      "eventType": "TRUCK_ASSIGNED"
+    },
+    {
+      "prefix": "doc_officer",
+      "eventType": "DRIVER_ASSIGNED"
+    }
+  ],
+  "fieldOrder": [
+    "fte_ops_id",
+    "fte_ops_name",
+    "mm_fte_id",
+    "mm_fte_name",
+    "doc_officer_id",
+    "doc_officer_name"
+  ],
+  "orderBy": [
+    "created_at DESC",
+    "id DESC"
+  ],
+  "limit": 1,
+  "joinsProfile": true,
+  "idSource": true,
+  "nameSource": true,
+  "removedByForActor": []
+}

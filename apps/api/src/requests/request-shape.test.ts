@@ -56,6 +56,12 @@ describe('request response shape', () => {
       ...contract.searchColumns,
       'ob_fte_name',
       'created_by_name',
+      'fte_ops_id',
+      'fte_ops_name',
+      'mm_fte_id',
+      'mm_fte_name',
+      'doc_officer_id',
+      'doc_officer_name',
       'display_status',
       'next_action_role',
     ]);

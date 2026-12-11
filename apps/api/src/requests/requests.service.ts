@@ -35,6 +35,7 @@ import {
   type NameableRow,
 } from './request-names';
 import { attachMilestoneTimes, buildMilestoneSql } from './request-milestones';
+import { attachActorFields, buildActorSql } from './request-actors';
 
 @Injectable()
 export class RequestsService {
@@ -707,13 +708,34 @@ export class RequestsService {
     return attachMilestoneTimes(rows, latest);
   }
 
-  /** Names and milestone times for a page, with one query each. */
+  /**
+   * `fte_ops`, `mm_fte` and `doc_officer` come from the latest approved,
+   * assigned and driver events, as `RequestRepository::withWorkflowActors()`
+   * does. No name falls back to the request creator.
+   */
+  private async withActors<T extends { id: string }>(rows: T[]) {
+    const lookup = buildActorSql(rows.map((row) => row.id));
+    if (!lookup) return attachActorFields(rows, []);
+
+    const latest = await this.prisma.$queryRawUnsafe<
+      Array<{
+        request_id: string;
+        event_type: string;
+        actor_id: string | null;
+        actor_name: string | null;
+      }>
+    >(lookup.sql, ...lookup.params);
+    return attachActorFields(rows, latest);
+  }
+
+  /** Names, milestone times and workflow actors, one query each. */
   private async decorate<T extends NameableRow & { id: string }>(rows: T[]) {
-    const [named, milestones] = await Promise.all([
+    const [named, milestones, actors] = await Promise.all([
       this.withNames(rows),
       this.withMilestones(rows),
+      this.withActors(rows),
     ]);
-    return named.map((row, index) => ({ ...row, ...milestones[index] }));
+    return named.map((row, index) => ({ ...row, ...milestones[index], ...actors[index] }));
   }
 
   private async named<T extends NameableRow & { id: string }>(row: T) {
