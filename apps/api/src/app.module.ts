@@ -5,6 +5,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AdminController } from './admin/admin.controller';
 import { AccessRequestsController } from './access-requests/access-requests.controller';
 import { OutboxStatusController } from './outbox/outbox-status.controller';
+import { OutboxWorkerModule } from './queue/outbox-worker.module';
 import { AuthController } from './auth/auth.controller';
 import { ClustersController } from './clusters/clusters.controller';
 import { IdempotencyInterceptor } from './common/idempotency.interceptor';
@@ -27,6 +28,7 @@ import { UsersController } from './users/users.controller';
     PrismaModule,
     RequestsModule,
     NotificationsModule,
+    OutboxWorkerModule,
   ],
   controllers: [
     HealthController,
