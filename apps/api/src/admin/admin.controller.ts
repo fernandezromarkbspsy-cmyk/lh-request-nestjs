@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Param, Patch, Query } from '@nestjs/common';
+import { Body, ConflictException, Controller, Get, Param, Patch, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { ZodBody } from '../common/zod.pipe';
 import { ApiTags } from '@nestjs/swagger';
 import { CurrentActor, Roles } from '../common/decorators';
+import type { Actor } from '../common/actor';
 import { PrismaService } from '../prisma/prisma.service';
 
 @ApiTags('admin')
@@ -32,7 +33,7 @@ export class AdminController {
   @Patch('access-requests/:id')
   @Roles('ops_pic')
   async decideAccessRequest(
-    @CurrentActor() actor: any,
+    @CurrentActor() actor: Actor,
     @Param('id') id: string,
     @Body(new ZodBody(z.object({ decision: z.enum(['approve', 'reject']), note: z.string().max(500).optional().nullable() }))) body: { decision: 'approve' | 'reject'; note?: string | null },
   ) {
@@ -46,7 +47,7 @@ export class AdminController {
       WHERE id = ${id}::uuid AND status = 'pending'
     `;
     if (result !== 1) {
-      throw new (require('@nestjs/common').ConflictException)('This access request is no longer pending.');
+      throw new ConflictException('This access request is no longer pending.');
     }
     const rows = await this.prisma.$queryRaw<Array<Record<string, unknown>>>`
       SELECT * FROM access_requests WHERE id = ${id}::uuid

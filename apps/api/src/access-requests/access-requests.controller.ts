@@ -36,8 +36,8 @@ export class AccessRequestsController {
       await this.prisma.$executeRaw`
         INSERT INTO notifications (target_role, event_type, title, body, created_at, updated_at)
         VALUES
-          ('fte_ops', 'BACKROOM_ACCESS_REQUESTED', 'Backroom access requested', ${notificationBody}, now(), now()),
-          ('fte_mm', 'BACKROOM_ACCESS_REQUESTED', 'Backroom access requested', ${notificationBody}, now(), now())
+          ('fte_ops'::"UserRole", 'BACKROOM_ACCESS_REQUESTED', 'Backroom access requested', ${notificationBody}, now(), now()),
+          ('fte_mm'::"UserRole", 'BACKROOM_ACCESS_REQUESTED', 'Backroom access requested', ${notificationBody}, now(), now())
       `;
     }
 
