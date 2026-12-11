@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ACTOR_EVENTS, buildActorSql } from './request-actors';
+import { ACTOR_EVENTS, buildEnrichmentSql } from './request-enrichment';
 import { serializeRequest } from './request-shape';
 
 /**
@@ -77,9 +77,11 @@ describe('workflow actor contract from the Laravel source', () => {
     expect(contract.orderBy).toEqual(['created_at DESC', 'id DESC']);
     expect(contract.limit).toBe(1);
 
-    const lookup = buildActorSql([row.id])!;
-    expect(lookup.sql).toContain('DISTINCT ON (e.request_id, e.event_type)');
-    expect(lookup.sql).toContain('e.created_at DESC, e.id DESC');
+    const lookup = buildEnrichmentSql([row.id])!;
+    expect(
+      lookup.sql.match(/ORDER BY e\.created_at DESC, e\.id DESC LIMIT 1/g),
+    ).toHaveLength(5);
+    expect(lookup.sql).toContain("e.event_type = 'REQUEST_APPROVED'");
   });
 
   it('takes the id from the event and the name from the actor profile', () => {

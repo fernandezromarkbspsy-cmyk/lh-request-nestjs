@@ -29,13 +29,10 @@ import { buildListFilterSql, listPageSize, statusesFor } from './list-sql';
 import { buildQueueFilterSql } from './queue-sql';
 import { serializeRequest, serializeRequestEvent } from './request-shape';
 import {
-  attachProfileNames,
-  buildProfileNameSql,
-  profileIdsFor,
-  type NameableRow,
-} from './request-names';
-import { attachMilestoneTimes, buildMilestoneSql } from './request-milestones';
-import { attachActorFields, buildActorSql } from './request-actors';
+  attachEnrichment,
+  buildEnrichmentSql,
+  type EnrichmentRow,
+} from './request-enrichment';
 
 @Injectable()
 export class RequestsService {
@@ -676,69 +673,22 @@ export class RequestsService {
   }
 
   /**
-   * Attach `ob_fte_name` and `created_by_name` in one profiles query, as the
-   * Laravel left joins do.
+   * One enrichment query for a page: profile names, milestone times and
+   * workflow actors. `request-enrichment.ts` holds the Laravel rules; a new
+   * field is added there, not as another loader here.
    */
-  private async withNames<T extends NameableRow>(rows: T[]) {
-    const lookup = buildProfileNameSql(profileIdsFor(rows));
-    if (!lookup) return attachProfileNames(rows, new Map());
+  private async decorate<T extends { id: string }>(rows: T[]) {
+    const lookup = buildEnrichmentSql(rows.map((row) => row.id));
+    if (!lookup) return attachEnrichment(rows, []);
 
-    const found = await this.prisma.$queryRawUnsafe<Array<{ id: string; name: string | null }>>(
+    const found = await this.prisma.$queryRawUnsafe<EnrichmentRow[]>(
       lookup.sql,
       ...lookup.params,
     );
-    const names = new Map<string, string>();
-    for (const profile of found) {
-      if (profile.name !== null) names.set(profile.id, profile.name);
-    }
-    return attachProfileNames(rows, names);
+    return attachEnrichment(rows, found);
   }
 
-  /**
-   * `provide_time` and `docked_time` come from the latest TRUCK_ASSIGNED and
-   * TRUCK_DOCKED events, as `RequestRepository::withWorkflowActors()` does.
-   */
-  private async withMilestones<T extends { id: string }>(rows: T[]) {
-    const lookup = buildMilestoneSql(rows.map((row) => row.id));
-    if (!lookup) return attachMilestoneTimes(rows, []);
-
-    const latest = await this.prisma.$queryRawUnsafe<
-      Array<{ request_id: string; event_type: string; created_at: Date }>
-    >(lookup.sql, ...lookup.params);
-    return attachMilestoneTimes(rows, latest);
-  }
-
-  /**
-   * `fte_ops`, `mm_fte` and `doc_officer` come from the latest approved,
-   * assigned and driver events, as `RequestRepository::withWorkflowActors()`
-   * does. No name falls back to the request creator.
-   */
-  private async withActors<T extends { id: string }>(rows: T[]) {
-    const lookup = buildActorSql(rows.map((row) => row.id));
-    if (!lookup) return attachActorFields(rows, []);
-
-    const latest = await this.prisma.$queryRawUnsafe<
-      Array<{
-        request_id: string;
-        event_type: string;
-        actor_id: string | null;
-        actor_name: string | null;
-      }>
-    >(lookup.sql, ...lookup.params);
-    return attachActorFields(rows, latest);
-  }
-
-  /** Names, milestone times and workflow actors, one query each. */
-  private async decorate<T extends NameableRow & { id: string }>(rows: T[]) {
-    const [named, milestones, actors] = await Promise.all([
-      this.withNames(rows),
-      this.withMilestones(rows),
-      this.withActors(rows),
-    ]);
-    return named.map((row, index) => ({ ...row, ...milestones[index], ...actors[index] }));
-  }
-
-  private async named<T extends NameableRow & { id: string }>(row: T) {
+  private async named<T extends { id: string }>(row: T) {
     return (await this.decorate([row]))[0];
   }
 

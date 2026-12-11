@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { MILESTONE_EVENTS, buildMilestoneSql } from './request-milestones';
+import { MILESTONE_EVENTS, buildEnrichmentSql } from './request-enrichment';
 import { serializeRequest } from './request-shape';
 
 /**
@@ -66,9 +66,12 @@ describe('milestone contract from the Laravel source', () => {
     expect(contract.orderBy).toEqual(['created_at DESC', 'id DESC']);
     expect(contract.limit).toBe(1);
 
-    const lookup = buildMilestoneSql([row.id])!;
-    expect(lookup.sql).toContain('DISTINCT ON (request_id, event_type)');
-    expect(lookup.sql).toContain('created_at DESC, id DESC');
+    // One lateral subquery per event type: two milestones and three actors.
+    const lookup = buildEnrichmentSql([row.id])!;
+    expect(
+      lookup.sql.match(/ORDER BY e\.created_at DESC, e\.id DESC LIMIT 1/g),
+    ).toHaveLength(5);
+    expect(lookup.sql).toContain("e.event_type = 'TRUCK_ASSIGNED'");
   });
 
   it('keeps the event time first and hides the alias keys', () => {
