@@ -124,6 +124,9 @@ export function RequestsPage({
   const list = useQuery({
     queryKey: ['requests', query],
     queryFn: () => api<ListResponse>(`/requests?${query}`),
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
 
   const counts = useQuery({
@@ -133,6 +136,9 @@ export function RequestsPage({
       if (search.trim()) params.set('search', search.trim());
       return api<CountsResponse>(`/requests/status-counts?${params.toString()}`);
     },
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
 
   const mutation = useMutation({
@@ -427,13 +433,22 @@ export function RequestsPage({
                   {selected.region} / dock {selected.dock_no}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                className="rounded-md px-2 py-1 text-sm text-ink-600 hover:bg-ink-100"
-              >
-                Close
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="rounded-md px-2 py-1 text-sm text-ink-600 hover:bg-ink-100"
+                >
+                  Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelected(null)}
+                  className="rounded-md px-2 py-1 text-sm text-ink-600 hover:bg-ink-100"
+                >
+                  Close
+                </button>
+              </div>
             </header>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-4">
