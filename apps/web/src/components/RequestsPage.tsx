@@ -221,18 +221,19 @@ export function RequestsPage({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">{title}</h1>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-brand-600">Operations</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink-900">{title}</h1>
           <p className="text-sm text-ink-600">{description}</p>
         </div>
-        <p className="text-xs text-ink-600">
+        <div className="rounded-full bg-brand-50 px-3 py-1.5 text-xs font-medium text-brand-700 ring-1 ring-brand-100">
           {list.data ? `${list.data.meta.total} requests` : 'Loading...'}
-        </p>
+        </div>
       </div>
 
       <div className="surface overflow-hidden">
-        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-ink-100 bg-white p-2.5">
+        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-white/90 p-3 backdrop-blur">
           <label className="sr-only" htmlFor="request-search">
             Search requests
           </label>
@@ -338,8 +339,8 @@ export function RequestsPage({
                   <tr
                     key={row.id}
                     onClick={() => setSelected(row)}
-                    className={`cursor-pointer border-b border-ink-100/70 transition-colors ${
-                      isSelected ? 'bg-brand-50' : 'hover:bg-brand-50/40'
+                    className={`cursor-pointer border-b border-ink-100/60 transition-colors ${
+                      isSelected ? 'bg-brand-50/80' : 'hover:bg-brand-50/50'
                     }`}
                   >
                     <td className="px-3 py-1.5">
@@ -416,7 +417,7 @@ export function RequestsPage({
             role="dialog"
             aria-modal="true"
             aria-label={`Request ${selected.cluster}`}
-            className="relative flex h-full w-full max-w-sm flex-col border-l border-ink-100 bg-white shadow-xl"
+            className="relative flex h-full w-full max-w-md flex-col border-l border-ink-100 bg-white shadow-2xl"
           >
             <header className="flex items-start justify-between gap-3 border-b border-ink-100 p-4">
               <div>
