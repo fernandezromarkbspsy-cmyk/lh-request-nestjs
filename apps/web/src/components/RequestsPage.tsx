@@ -265,6 +265,50 @@ export function RequestsPage({
               );
             })}
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              const header = [
+                'Cluster',
+                'Region',
+                'Dock',
+                'Truck size',
+                'Truck type',
+                'Plate / Trip',
+                'Driver',
+                'Status',
+              ];
+              const lines = [header.join(',')];
+              for (const row of rows) {
+                lines.push(
+                  [
+                    row.cluster,
+                    row.region,
+                    row.dock_no,
+                    row.truck_size,
+                    row.truck_type,
+                    row.plate_number ?? row.linehaul_trip_no ?? '',
+                    row.driver_id ?? '',
+                    row.display_status ?? row.status,
+                  ]
+                    .map((value) => `"${String(value).replace(/"/g, '""')}"`)
+                    .join(','),
+                );
+              }
+              const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = `requests-${new Date().toISOString().slice(0, 10)}.csv`;
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+              URL.revokeObjectURL(url);
+            }}
+            className="ml-auto rounded-lg border border-ink-100 px-3 py-1.5 text-xs font-medium text-ink-700 hover:bg-ink-50"
+          >
+            Export CSV
+          </button>
         </div>
 
         {notice ? (
