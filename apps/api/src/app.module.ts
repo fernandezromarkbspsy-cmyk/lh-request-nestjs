@@ -3,6 +3,8 @@ import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AdminController } from './admin/admin.controller';
+import { AccessRequestsController } from './access-requests/access-requests.controller';
+import { OutboxStatusController } from './outbox/outbox-status.controller';
 import { AuthController } from './auth/auth.controller';
 import { ClustersController } from './clusters/clusters.controller';
 import { IdempotencyInterceptor } from './common/idempotency.interceptor';
@@ -33,6 +35,8 @@ import { UsersController } from './users/users.controller';
     ReportingController,
     UsersController,
     AdminController,
+    AccessRequestsController,
+    OutboxStatusController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
