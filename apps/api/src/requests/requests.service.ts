@@ -225,19 +225,17 @@ export class RequestsService {
         },
       });
 
-      await this.notify(tx, {
-        requestId: id,
-        targetRole: 'fte_ops',
-        eventType: 'REQUEST_CREATED',
-        title: 'New request',
-        body: 'A truck request needs review.',
-      });
-
       await this.outbox.enqueue(tx, {
         eventType: 'notification',
         idempotencyKey: `request_event:${event.id}:notification`,
         aggregateId: id,
-        payload: { requestId: id, eventType: 'REQUEST_CREATED' },
+        payload: {
+          requestId: id,
+          eventType: 'REQUEST_CREATED',
+          title: 'New request',
+          body: 'A truck request needs review.',
+          targetRole: 'fte_ops',
+        },
       });
       await this.outbox.enqueue(tx, {
         eventType: 'seatalk.provision',
